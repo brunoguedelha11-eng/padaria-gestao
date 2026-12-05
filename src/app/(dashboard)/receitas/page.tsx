@@ -19,6 +19,7 @@ interface Receita {
   rendimento: number
   unidade_rendimento: string
   margem_pct: number
+  preco_venda?: number | null
   ingredientes_receita: Ingrediente[]
 }
 
@@ -41,10 +42,25 @@ export default function ReceitasPage() {
   const [rendimento, setRendimento] = useState('')
   const [unidadeRendimento, setUnidadeRendimento] = useState('un')
   const [margem, setMargem] = useState('60')
+  const [precoAtual, setPrecoAtual] = useState('')
   const [ingredientes, setIngredientes] = useState<Ingrediente[]>([
     { produto: '', quantidade: 0, unidade: 'kg', custo_unitario: 0 }
   ])
   const [loading, setLoading] = useState(false)
+  const [avisoPreco, setAvisoPreco] = useState('')
+
+  async function sugerirPreco(ingrediente: Ingrediente, indice: number) {
+    const { data, error } = await supabase.rpc('ultimo_preco_ingrediente', { p_produto: ingrediente.produto, p_unidade: ingrediente.unidade })
+    const preco = data?.[0]
+    if (error || !preco) {
+      setAvisoPreco(error ? 'Não foi possível consultar as compras.' : 'Nenhuma compra com este nome e unidade compatível.')
+      return
+    }
+    const valor = Number(Number(preco.valor).toFixed(5))
+    setIngredientes(atuais => atuais.map((linha, i) => i === indice && linha.produto === ingrediente.produto && linha.unidade === ingrediente.unidade
+      ? { ...linha, custo_unitario: valor } : linha))
+    setAvisoPreco('Custo da compra de ' + format(new Date(preco.data_compra + 'T12:00:00'), 'dd/MM/yyyy') + ' preenchido. Confira antes de salvar.')
+  }
 
   useEffect(() => { fetchTudo() }, [])
 
@@ -86,25 +102,50 @@ export default function ReceitasPage() {
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault()
     setLoading(true)
-    const { data: rec } = await supabase.from('receitas').insert({
+    const { data: rec, error } = await supabase.from('receitas').insert({
       nome, rendimento: parseFloat(rendimento),
       unidade_rendimento: unidadeRendimento,
-      margem_pct: parseFloat(margem)
+      margem_pct: parseFloat(margem), preco_venda: precoAtual ? Number(precoAtual) : null
     }).select().single()
 
+    if (error) { setAvisoPreco(error.message); setLoading(false); return }
     if (rec) {
       const ings = ingredientes.filter(i => i.produto).map(i => ({
         receita_id: rec.id, produto: i.produto,
         quantidade: Number(i.quantidade), unidade: i.unidade,
         custo_unitario: Number(i.custo_unitario)
       }))
-      if (ings.length > 0) await supabase.from('ingredientes_receita').insert(ings)
+      if (ings.length > 0) {
+        const { error: erroIngredientes } = await supabase.from('ingredientes_receita').insert(ings)
+        if (erroIngredientes) {
+          await supabase.from('receitas').delete().eq('id', rec.id)
+          setAvisoPreco(erroIngredientes.message)
+          setLoading(false)
+          return
+        }
+      }
     }
 
-    setNome(''); setRendimento(''); setMargem('60')
+    setNome(''); setRendimento(''); setMargem('60'); setPrecoAtual('')
     setIngredientes([{ produto: '', quantidade: 0, unidade: 'kg', custo_unitario: 0 }])
     setShowForm(false)
     setLoading(false)
+    fetchTudo()
+  }
+
+  async function atualizarCustoSalvo(ingrediente: Ingrediente) {
+    if (!ingrediente.id) return
+    const { data, error } = await supabase.rpc('ultimo_preco_ingrediente', { p_produto: ingrediente.produto, p_unidade: ingrediente.unidade })
+    const preco = data?.[0]
+    if (error || !preco) {
+      setAvisoPreco(error ? 'Não foi possível consultar as compras.' : 'Nenhuma compra com este nome e unidade compatível.')
+      return
+    }
+    const custo = Number(Number(preco.valor).toFixed(5))
+    if (!confirm(`Atualizar o custo de ${ingrediente.produto} de ${fmtCentavos(ingrediente.custo_unitario)} para ${fmtCentavos(custo)} por ${ingrediente.unidade}?`)) return
+    const { error: erro } = await supabase.from('ingredientes_receita').update({ custo_unitario: custo }).eq('id', ingrediente.id)
+    if (erro) { setAvisoPreco(erro.message); return }
+    setAvisoPreco('Custo atualizado pela última compra.')
     fetchTudo()
   }
 
@@ -260,16 +301,23 @@ export default function ReceitasPage() {
                       className="col-span-2 border rounded-lg px-2 py-1.5 text-sm focus:outline-none focus:ring-1 focus:ring-amber-500">
                       {unidades.map(u => <option key={u}>{u}</option>)}
                     </select>
-                    <input type="number" step="0.01" value={ing.custo_unitario || ''} onChange={e => updateIngrediente(i, 'custo_unitario', e.target.value)}
+                    <input type="number" step="0.00001" value={ing.custo_unitario || ''} onChange={e => updateIngrediente(i, 'custo_unitario', e.target.value)}
                       placeholder="R$/un" className="col-span-3 border rounded-lg px-2 py-1.5 text-sm focus:outline-none focus:ring-1 focus:ring-amber-500" />
                     <button type="button" onClick={() => removeIngrediente(i)} className="col-span-1 text-gray-300 hover:text-red-400 flex justify-center">
                       <Trash2 className="w-4 h-4" />
                     </button>
+                    <button type="button" disabled={!ing.produto.trim()} onClick={() => sugerirPreco(ing, i)}
+                      className="col-span-12 text-left text-xs text-amber-800 underline disabled:opacity-40">Usar último preço de compra</button>
                   </div>
                 ))}
               </div>
             </div>
 
+            {avisoPreco && <p role="status" className="text-sm text-gray-700">{avisoPreco}</p>}
+
+            <label className="block text-sm">Preço de venda atual (opcional, R$ por unidade de rendimento)
+              <input className="mt-1 block w-full rounded-lg border px-3 py-2" type="number" min="0.01" step="0.01" value={precoAtual} onChange={e => setPrecoAtual(e.target.value)} />
+            </label>
             {/* Prévia do preço */}
             {custoFormulario > 0 && rendimentoNum > 0 && (
               <div className="bg-amber-50 border border-amber-200 rounded-lg p-4">
@@ -320,6 +368,7 @@ export default function ReceitasPage() {
         </div>
       )}
 
+      {!showForm && avisoPreco && <p role="status" className="text-sm text-gray-700">{avisoPreco}</p>}
       {/* Lista de receitas */}
       <div className="space-y-3">
         {receitas.map(rec => {
@@ -368,6 +417,9 @@ export default function ReceitasPage() {
                     </div>
                   </div>
 
+                  {Number(rec.preco_venda) > 0 && <p className="text-sm">
+                    Preço atual: {fmt(Number(rec.preco_venda))} · Margem estimada: {((1 - custoUn / Number(rec.preco_venda)) * 100).toFixed(1)}%
+                  </p>}
                   {rec.ingredientes_receita.length > 0 && (
                     <div>
                       <p className="text-xs font-medium text-gray-500 mb-2 uppercase tracking-wide">Ingredientes</p>
@@ -375,7 +427,10 @@ export default function ReceitasPage() {
                         {rec.ingredientes_receita.map((ing, i) => (
                           <div key={i} className="flex justify-between text-sm">
                             <span className="text-gray-700">{ing.produto} — {ing.quantidade} {ing.unidade}</span>
-                            <span className="text-gray-500">{fmt(Number(ing.quantidade) * Number(ing.custo_unitario))}</span>
+                            <span className="text-right text-gray-600">
+                              {fmt(Number(ing.quantidade) * Number(ing.custo_unitario))}
+                              <button type="button" className="ml-2 text-xs text-amber-800 underline" onClick={() => atualizarCustoSalvo(ing)}>Atualizar pela última compra</button>
+                            </span>
                           </div>
                         ))}
                       </div>

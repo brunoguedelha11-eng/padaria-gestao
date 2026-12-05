@@ -10,6 +10,8 @@ export default function LoginPage() {
   const [password, setPassword] = useState('')
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState('')
+  const [recuperar, setRecuperar] = useState(false)
+  const [mensagem, setMensagem] = useState('')
   const router = useRouter()
   const supabase = createClient()
 
@@ -17,6 +19,16 @@ export default function LoginPage() {
     e.preventDefault()
     setLoading(true)
     setError('')
+
+    if (recuperar) {
+      const { error } = await supabase.auth.resetPasswordForEmail(email.trim(), {
+        redirectTo: new URL('/login/recuperar', window.location.origin).href,
+      })
+      setLoading(false)
+      if (error) setError('O envio não foi concluído. Tente novamente em alguns minutos.')
+      else setMensagem('Se o e-mail estiver cadastrado, você receberá o link. Abra-o neste mesmo navegador.')
+      return
+    }
 
     const { error } = await supabase.auth.signInWithPassword({ email, password })
     if (error) {
@@ -50,7 +62,7 @@ export default function LoginPage() {
               placeholder="seu@email.com"
             />
           </div>
-          <div>
+          {!recuperar && <div>
             <label className="block text-sm font-medium text-gray-700 mb-1">Senha</label>
             <input
               type="password"
@@ -60,8 +72,9 @@ export default function LoginPage() {
               className="w-full border border-gray-300 rounded-lg px-3 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-amber-500"
               placeholder="••••••••"
             />
-          </div>
+          </div>}
 
+          {mensagem && <p role="status" className="text-sm text-gray-700">{mensagem}</p>}
           {error && <p className="text-red-500 text-sm">{error}</p>}
 
           <button
@@ -69,8 +82,11 @@ export default function LoginPage() {
             disabled={loading}
             className="w-full bg-amber-700 text-white py-2.5 rounded-lg font-medium hover:bg-amber-800 transition-colors disabled:opacity-50"
           >
-            {loading ? 'Entrando...' : 'Entrar'}
+            {loading ? 'Aguarde…' : recuperar ? 'Enviar link de recuperação' : 'Entrar'}
           </button>
+          <button type="button" disabled={loading} className="text-sm text-amber-800 underline" onClick={() => {
+            setRecuperar(!recuperar); setError(''); setMensagem(''); setPassword('')
+          }}>{recuperar ? 'Voltar ao login' : 'Esqueci minha senha'}</button>
         </form>
       </div>
     </div>

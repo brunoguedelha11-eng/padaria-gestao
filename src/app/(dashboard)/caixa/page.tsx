@@ -1,248 +1,151 @@
 'use client'
 
-import { useState, useEffect } from 'react'
+import { useEffect, useState } from 'react'
+import { Wallet } from 'lucide-react'
+import { centavos, dataBR, hojeISO, moeda } from '@/lib/financeiro'
 import { createClient } from '@/lib/supabase/client'
-import { Wallet, Check, AlertTriangle, ChevronDown, ChevronUp } from 'lucide-react'
-import { format, startOfMonth, endOfMonth, subDays } from 'date-fns'
-import { ptBR } from 'date-fns/locale'
 
-interface FechamentoCaixa {
-  id: string
-  data: string
-  total_vendas: number
-  total_compras: number
-  total_custos: number
-  valor_fisico: number | null
-  diferenca: number | null
-  observacoes: string
-  fechado_em: string
+const eletronicPayment = { pix: 'Pix', debito: 'Débito', credito: 'Crédito' }
+type Meio = keyof typeof eletronicPayment
+type Conciliacao = {
+  troco: number
+  saidasAvulsas: number
+  saidasRegistradas: number
+  dinheiroEsperado: number
+  eletronicos: Record<Meio, { registrado: number; conferido: number | null }>
 }
-
-const hoje = format(new Date(), 'yyyy-MM-dd')
+type Fechamento = {
+  id: string; data: string; valor_fisico: number | null; diferenca: number | null; conciliacao: Conciliacao | null
+  total_vendas: number; observacoes: string | null
+}
+const campo = 'mt-1 block w-full rounded-lg border px-3 py-2 text-sm'
 
 export default function CaixaPage() {
   const supabase = createClient()
-  const [totalVendas, setTotalVendas] = useState(0)
-  const [totalCompras, setTotalCompras] = useState(0)
-  const [totalCustos, setTotalCustos] = useState(0)
-  const [vendas, setVendas] = useState<any[]>([])
-  const [fechamentos, setFechamentos] = useState<FechamentoCaixa[]>([])
-  const [jaFechou, setJaFechou] = useState(false)
-  const [fechamentoHoje, setFechamentoHoje] = useState<FechamentoCaixa | null>(null)
-  const [expandido, setExpandido] = useState<string | null>(null)
-
-  const [valorFisico, setValorFisico] = useState('')
+  const hoje = hojeISO()
+  const [vendas, setVendas] = useState({ total: 0, dinheiro: 0, pix: 0, debito: 0, credito: 0, saidas: 0 })
+  const [pagos, setPagos] = useState({ especie: 0, compras: 0, custos: 0, pessoais: 0 })
+  const [troco, setTroco] = useState('0')
+  const [fisico, setFisico] = useState('')
+  const [eletronicos, setEletronicos] = useState({ pix: '', debito: '', credito: '' })
   const [observacoes, setObservacoes] = useState('')
-  const [loading, setLoading] = useState(false)
+  const [historico, setHistorico] = useState<Fechamento[]>([])
+  const [refazer, setRefazer] = useState(false)
+  const [pronto, setPronto] = useState(false)
+  const [salvando, setSalvando] = useState(false)
+  const [erro, setErro] = useState('')
+  const dias = Object.keys(eletronicPayment) as Meio[]
 
-  useEffect(() => { fetchData() }, [])
-
-  async function fetchData() {
-    const inicioMes = startOfMonth(new Date()).toISOString().split('T')[0]
-    const fimMes = endOfMonth(new Date()).toISOString().split('T')[0]
-    const mesAtual = format(new Date(), 'yyyy-MM')
-
-    const [{ data: v }, { data: comp }, { data: cf }, { data: cv }, { data: fech }] = await Promise.all([
-      supabase.from('vendas').select('*').eq('data', hoje),
-      supabase.from('itens_compra').select('total, compras(data, pago)').eq('compras.data', hoje).eq('compras.pago', true),
-      supabase.from('custos_variaveis').select('valor').eq('data', hoje),
-      supabase.from('custos_fixos').select('valor').eq('mes_referencia', mesAtual),
+  useEffect(() => {
+    let ativo = true
+    Promise.all([
+      supabase.from('vendas').select('total,dinheiro,pix,debito,credito,saidas').eq('data', hoje),
+      supabase.rpc('pagamentos_do_dia', { p_data: hoje }),
       supabase.from('caixa_diario').select('*').order('data', { ascending: false }).limit(30),
-    ])
+    ]).then(([v, p, h]) => {
+      if (!ativo) return
+      if (v.error || p.error || h.error) { setErro('O movimento do dia não pôde ser carregado. Recarregue antes de fechar o caixa.'); return }
+      const soma = (campo: keyof typeof vendas) => (v.data || []).reduce((s, linha) => s + Number(linha[campo] || 0), 0)
+      setVendas({ total: soma('total'), dinheiro: soma('dinheiro'), pix: soma('pix'), debito: soma('debito'), credito: soma('credito'), saidas: soma('saidas') })
+      const linhas: { grupo: string; forma: string; valor: number }[] = p.data || []
+      const total = (filtro: (l: typeof linhas[number]) => boolean) => linhas.filter(filtro).reduce((s, l) => s + Number(l.valor), 0)
+      setPagos({ especie: total(l => l.forma === 'especie'), compras: total(l => l.grupo === 'compras'), custos: total(l => ['fixos', 'variaveis'].includes(l.grupo)), pessoais: total(l => l.grupo === 'pessoais') })
+      setHistorico(h.data || [])
+      setPronto(true)
+    })
+    return () => { ativo = false }
+  }, [hoje, supabase])
 
-    const tvend = (v || []).reduce((s: number, vv: any) => s + vv.total, 0)
-    const tcomp = (comp || []).reduce((s: number, c: any) => s + Number(c.total), 0)
-    const tcv = (cf || []).reduce((s: number, c: any) => s + c.valor, 0)
-    // Rateio dos custos fixos do mês pelo número de dias úteis (aproximado: 26 dias)
-    const tcf = (cv || []).reduce((s: number, c: any) => s + c.valor, 0) / 26
+  const esperado = (centavos(troco) + centavos(vendas.dinheiro) - centavos(vendas.saidas) - centavos(pagos.especie)) / 100
+  const diferenca = (centavos(fisico) - centavos(esperado)) / 100
+  const atual = historico.find(f => f.data === hoje)
 
-    setVendas(v || [])
-    setTotalVendas(tvend)
-    setTotalCompras(tcomp)
-    setTotalCustos(tcv + tcf)
-    setFechamentos(fech || [])
-
-    const fechHoje = (fech || []).find((f: FechamentoCaixa) => f.data === hoje)
-    setJaFechou(!!fechHoje)
-    setFechamentoHoje(fechHoje || null)
+  async function fechar(event: React.FormEvent) {
+    event.preventDefault()
+    if (!pronto || salvando) return
+    const conciliacao: Conciliacao = {
+      troco: Number(troco), saidasAvulsas: vendas.saidas, saidasRegistradas: pagos.especie, dinheiroEsperado: esperado,
+      eletronicos: {
+        pix: { registrado: vendas.pix, conferido: eletronicos.pix === '' ? null : Number(eletronicos.pix) },
+        debito: { registrado: vendas.debito, conferido: eletronicos.debito === '' ? null : Number(eletronicos.debito) },
+        credito: { registrado: vendas.credito, conferido: eletronicos.credito === '' ? null : Number(eletronicos.credito) },
+      },
+    }
+    setSalvando(true)
+    setErro('')
+    const { data, error } = await supabase.from('caixa_diario').upsert({
+      data: hoje, total_vendas: vendas.total, total_compras: pagos.compras, total_custos: pagos.custos,
+      valor_fisico: Number(fisico), diferenca, observacoes, conciliacao, fechado_em: new Date().toISOString(),
+    }, { onConflict: 'data' }).select('*').single()
+    setSalvando(false)
+    if (error) { setErro(error.message); return }
+    setHistorico([data, ...historico.filter(f => f.data !== hoje)])
+    setRefazer(false)
   }
-
-  async function fecharCaixa(e: React.FormEvent) {
-    e.preventDefault()
-    setLoading(true)
-    const vf = parseFloat(valorFisico)
-    const resultadoEsperado = totalVendas - totalCompras - totalCustos
-    const diferenca = vf - resultadoEsperado
-
-    await supabase.from('caixa_diario').upsert({
-      data: hoje,
-      total_vendas: totalVendas,
-      total_compras: totalCompras,
-      total_custos: totalCustos,
-      valor_fisico: vf,
-      diferenca,
-      observacoes,
-      fechado_em: new Date().toISOString()
-    }, { onConflict: 'data' })
-
-    setLoading(false)
-    fetchData()
-  }
-
-  const resultadoEsperado = totalVendas - totalCompras - totalCustos
-  const vf = parseFloat(valorFisico) || 0
-  const diferenca = vf > 0 ? vf - resultadoEsperado : null
-  const fmt = (v: number) => `R$ ${Number(v).toLocaleString('pt-BR', { minimumFractionDigits: 2 })}`
-  const diaNome = format(new Date(), "EEEE, dd 'de' MMMM", { locale: ptBR })
 
   return (
-    <div className="max-w-2xl mx-auto space-y-6">
-      <div className="flex items-center gap-3">
-        <Wallet className="w-6 h-6 text-amber-700" />
-        <div>
-          <h1 className="text-2xl font-bold text-gray-800">Fechamento do Caixa</h1>
-          <p className="text-sm text-gray-400 capitalize">{diaNome}</p>
-        </div>
-      </div>
-
-      {/* Resumo do dia */}
-      <div className="bg-white rounded-xl p-5 shadow-sm border">
-        <h2 className="font-semibold text-gray-800 mb-4 text-sm">Movimento de hoje</h2>
-        <div className="space-y-3">
-          <div className="flex justify-between items-center">
-            <span className="text-sm text-gray-600">Total de vendas</span>
-            <span className="font-bold text-green-600">{fmt(totalVendas)}</span>
-          </div>
-
-          {/* Detalhamento das vendas */}
-          {vendas.length > 0 && (
-            <div className="bg-gray-50 rounded-lg p-3 text-xs text-gray-500 grid grid-cols-4 gap-2">
-              <div className="text-center"><p>Dinheiro</p><p className="font-bold text-gray-700">{fmt(vendas.reduce((s, v) => s + v.dinheiro, 0))}</p></div>
-              <div className="text-center"><p>Débito</p><p className="font-bold text-gray-700">{fmt(vendas.reduce((s, v) => s + v.debito, 0))}</p></div>
-              <div className="text-center"><p>Crédito</p><p className="font-bold text-gray-700">{fmt(vendas.reduce((s, v) => s + v.credito, 0))}</p></div>
-              <div className="text-center"><p>Pix</p><p className="font-bold text-gray-700">{fmt(vendas.reduce((s, v) => s + v.pix, 0))}</p></div>
-            </div>
-          )}
-
-          <div className="flex justify-between items-center">
-            <span className="text-sm text-gray-600">Compras pagas hoje</span>
-            <span className="font-bold text-orange-600">- {fmt(totalCompras)}</span>
-          </div>
-          <div className="flex justify-between items-center">
-            <span className="text-sm text-gray-600">Custos variáveis + rateio fixo</span>
-            <span className="font-bold text-red-600">- {fmt(totalCustos)}</span>
-          </div>
-          <div className="flex justify-between items-center border-t pt-3">
-            <span className="font-semibold text-gray-800">Resultado esperado</span>
-            <span className={`font-bold text-lg ${resultadoEsperado >= 0 ? 'text-green-600' : 'text-red-600'}`}>{fmt(resultadoEsperado)}</span>
-          </div>
-        </div>
-      </div>
-
-      {/* Fechamento */}
-      {jaFechou && fechamentoHoje ? (
-        <div className={`rounded-xl p-5 border ${fechamentoHoje.diferenca !== null && Math.abs(fechamentoHoje.diferenca) > 1 ? 'bg-yellow-50 border-yellow-200' : 'bg-green-50 border-green-200'}`}>
-          <div className="flex items-center gap-2 mb-3">
-            <Check className="w-5 h-5 text-green-600" />
-            <h2 className="font-semibold text-green-800">Caixa fechado hoje às {format(new Date(fechamentoHoje.fechado_em), 'HH:mm')}</h2>
-          </div>
-          <div className="grid grid-cols-2 gap-3 text-sm">
-            <div><p className="text-xs text-gray-500">Valor físico contado</p><p className="font-bold text-gray-800">{fmt(fechamentoHoje.valor_fisico || 0)}</p></div>
-            <div>
-              <p className="text-xs text-gray-500">Diferença</p>
-              <p className={`font-bold ${(fechamentoHoje.diferenca || 0) >= 0 ? 'text-green-600' : 'text-red-600'}`}>
-                {(fechamentoHoje.diferenca || 0) >= 0 ? '+' : ''}{fmt(fechamentoHoje.diferenca || 0)}
-              </p>
-            </div>
-          </div>
-          {fechamentoHoje.observacoes && <p className="text-xs text-gray-500 mt-2 italic">&quot;{fechamentoHoje.observacoes}&quot;</p>}
-          {fechamentoHoje.diferenca !== null && Math.abs(fechamentoHoje.diferenca) > 1 && (
-            <div className="mt-3 flex items-start gap-2 text-yellow-800 text-xs">
-              <AlertTriangle className="w-4 h-4 flex-shrink-0 mt-0.5" />
-              <span>Há uma diferença no caixa. Verifique se alguma venda ou gasto não foi lançado.</span>
-            </div>
-          )}
-          <button onClick={() => setJaFechou(false)} className="mt-3 text-xs text-gray-400 hover:text-gray-600 underline">Refazer fechamento</button>
-        </div>
+    <div className="mx-auto max-w-3xl space-y-5">
+      <header><h1 className="flex items-center gap-2 text-2xl font-bold"><Wallet className="text-amber-700" /> Fechamento do Caixa</h1><p className="text-sm text-gray-600">{dataBR(hoje)}</p></header>
+      {erro && <p role="alert" className="rounded-lg bg-red-50 p-3 text-red-800">{erro}</p>}
+      {atual && !refazer ? (
+        <section className="rounded-xl border bg-white p-5">
+          <h2 className="font-semibold">Caixa fechado hoje</h2>
+          <p className="mt-2">Valor conferido: {moeda(Number(atual.valor_fisico))} · Diferença: {moeda(Number(atual.diferenca))}</p>
+          <button type="button" className="mt-3 text-sm text-amber-800 underline" onClick={() => {
+            setTroco(String(atual.conciliacao?.troco ?? 0))
+            setFisico(atual.conciliacao ? String(atual.valor_fisico ?? '') : '')
+            setObservacoes(atual.observacoes || '')
+            const e = atual.conciliacao?.eletronicos
+            setEletronicos({ pix: String(e?.pix.conferido ?? ''), debito: String(e?.debito.conferido ?? ''), credito: String(e?.credito.conferido ?? '') })
+            setRefazer(true)
+          }}>Refazer fechamento</button>
+        </section>
       ) : (
-        <div className="bg-white rounded-xl p-5 shadow-sm border">
-          <h2 className="font-semibold text-gray-800 mb-4 text-sm">Conferência do caixa físico</h2>
-          <form onSubmit={fecharCaixa} className="space-y-4">
-            <div>
-              <label className="text-sm font-medium text-gray-700">Quanto você tem fisicamente no caixa agora? (R$)</label>
-              <p className="text-xs text-gray-400 mb-1">Some o dinheiro em espécie + valor recebido em débito/pix/crédito do dia</p>
-              <input type="number" step="0.01" value={valorFisico} onChange={e => setValorFisico(e.target.value)} required
-                placeholder="Ex: 1250,00"
-                className="w-full border rounded-lg px-3 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-amber-500" />
+        <form onSubmit={fechar} className="space-y-4">
+          <section className="space-y-3 rounded-xl border bg-white p-5">
+            <h2 className="font-semibold">Dinheiro na gaveta</h2>
+            <dl className="grid grid-cols-2 gap-2 text-sm">
+              <dt>Vendas em espécie</dt><dd className="text-right">{moeda(vendas.dinheiro)}</dd>
+              <dt>Saídas avulsas informadas em Vendas</dt><dd className="text-right">{moeda(vendas.saidas)}</dd>
+              <dt>Compras e gastos pagos em espécie</dt><dd className="text-right">{moeda(pagos.especie)}</dd>
+            </dl>
+            <p className="text-xs text-gray-600">Use a saída avulsa para movimentos que ainda não foram lançados em Compras ou Balanço.</p>
+            <div className="grid gap-3 sm:grid-cols-2">
+              <label className="text-sm">Troco inicial (R$)<input type="number" className={campo} required min="0" step="0.01" value={troco} onChange={e => setTroco(e.target.value)} /></label>
+              <label className="text-sm">Dinheiro contado (R$)<input type="number" className={campo} required min="0" step="0.01" value={fisico} onChange={e => setFisico(e.target.value)} /></label>
             </div>
-
-            {diferenca !== null && (
-              <div className={`rounded-lg p-3 text-sm font-medium flex items-center gap-2 ${Math.abs(diferenca) <= 0.5 ? 'bg-green-50 text-green-700' : diferenca > 0 ? 'bg-blue-50 text-blue-700' : 'bg-red-50 text-red-700'}`}>
-                {Math.abs(diferenca) <= 0.5
-                  ? <><Check className="w-4 h-4" /> Caixa conferido! Sem diferença significativa.</>
-                  : diferenca > 0
-                  ? <><AlertTriangle className="w-4 h-4" /> Sobra de {fmt(diferenca)} — verifique se algum gasto não foi lançado.</>
-                  : <><AlertTriangle className="w-4 h-4" /> Falta {fmt(Math.abs(diferenca))} — verifique se alguma venda não foi lançada.</>
-                }
-              </div>
-            )}
-
-            <div>
-              <label className="text-sm font-medium text-gray-700">Observações (opcional)</label>
-              <input value={observacoes} onChange={e => setObservacoes(e.target.value)}
-                placeholder="Ex: Troco dado, dinheiro separado para compra amanhã..."
-                className="w-full border rounded-lg px-3 py-2 text-sm mt-1 focus:outline-none focus:ring-2 focus:ring-amber-500" />
+            <p className="text-sm font-semibold">Esperado na gaveta: {moeda(esperado)}{fisico !== '' && ` · Diferença: ${moeda(diferenca)}`}</p>
+          </section>
+          <section className="rounded-xl border bg-white p-5">
+            <h2 className="mb-3 font-semibold">Pix e cartões</h2>
+            <p className="mb-3 text-sm text-gray-600">Compare as vendas lançadas com os comprovantes. Deixe em branco os meios que ainda não conferiu.</p>
+            <div className="grid gap-3 sm:grid-cols-3">
+              {dias.map(meio => <label key={meio} className="text-sm">
+                {eletronicPayment[meio]} conferido (R$)
+                <span className="block text-xs text-gray-600">Registrado: {moeda(vendas[meio])}</span>
+                <input type="number" className={campo} min="0" step="0.01" value={eletronicos[meio]} onChange={e => setEletronicos({ ...eletronicos, [meio]: e.target.value })} />
+                {eletronicos[meio] !== '' && <span className="text-xs">Diferença: {moeda((centavos(eletronicos[meio]) - centavos(vendas[meio])) / 100)}</span>}
+              </label>)}
             </div>
-
-            <button type="submit" disabled={loading}
-              className="w-full bg-amber-700 text-white py-3 rounded-lg text-sm font-medium hover:bg-amber-800 disabled:opacity-50">
-              {loading ? 'Fechando...' : 'Fechar caixa do dia'}
-            </button>
-          </form>
-        </div>
+          </section>
+          <section className="rounded-xl border bg-white p-5">
+            <h2 className="mb-2 font-semibold">Movimento identificado no dia</h2>
+            <p className="text-sm">Vendas: {moeda(vendas.total)} · Compras pagas: {moeda(pagos.compras)} · Custos pagos: {moeda(pagos.custos)} · Gastos pessoais pagos: {moeda(pagos.pessoais)}</p>
+            <p className="mb-3 mt-1 text-xs text-gray-600">Os pagamentos históricos sem detalhamento ficam no balanço correspondente e não entram nesta conferência.</p>
+            <label className="text-sm">Observações<textarea className={campo} rows={2} value={observacoes} onChange={e => setObservacoes(e.target.value)} /></label>
+          </section>
+          <button disabled={!pronto || salvando} className="rounded-lg bg-amber-700 px-4 py-2.5 font-medium text-white disabled:opacity-50">{salvando ? 'Salvando…' : 'Fechar caixa do dia'}</button>
+        </form>
       )}
-
-      {/* Histórico de fechamentos */}
-      {fechamentos.filter(f => f.data !== hoje).length > 0 && (
-        <div className="bg-white rounded-xl shadow-sm border overflow-hidden">
-          <div className="p-4 border-b">
-            <h2 className="font-semibold text-gray-800 text-sm">Histórico de fechamentos</h2>
-          </div>
-          <div className="divide-y">
-            {fechamentos.filter(f => f.data !== hoje).map(f => {
-              const aberto = expandido === f.id
-              const temDiferenca = f.diferenca !== null && Math.abs(f.diferenca) > 1
-              return (
-                <div key={f.id}>
-                  <div className="p-4 flex items-center justify-between cursor-pointer hover:bg-gray-50"
-                    onClick={() => setExpandido(aberto ? null : f.id)}>
-                    <div className="flex items-center gap-3">
-                      {aberto ? <ChevronUp className="w-4 h-4 text-gray-400" /> : <ChevronDown className="w-4 h-4 text-gray-400" />}
-                      <div>
-                        <p className="text-sm font-medium text-gray-800 capitalize">{format(new Date(f.data + 'T12:00:00'), "EEEE, dd/MM/yyyy", { locale: ptBR })}</p>
-                        {temDiferenca && <p className="text-xs text-yellow-600">Diferença de {fmt(Math.abs(f.diferenca || 0))}</p>}
-                      </div>
-                    </div>
-                    <div className="text-right">
-                      <p className="text-sm font-bold text-green-600">{fmt(f.total_vendas)}</p>
-                      <p className="text-xs text-gray-400">vendas</p>
-                    </div>
-                  </div>
-                  {aberto && (
-                    <div className="px-4 pb-4 pt-0 grid grid-cols-2 gap-3 text-sm">
-                      <div><p className="text-xs text-gray-500">Vendas</p><p className="font-bold text-green-600">{fmt(f.total_vendas)}</p></div>
-                      <div><p className="text-xs text-gray-500">Compras</p><p className="font-bold text-orange-600">{fmt(f.total_compras)}</p></div>
-                      <div><p className="text-xs text-gray-500">Valor físico</p><p className="font-bold">{f.valor_fisico !== null ? fmt(f.valor_fisico) : '—'}</p></div>
-                      <div><p className="text-xs text-gray-500">Diferença</p><p className={`font-bold ${(f.diferenca || 0) >= 0 ? 'text-green-600' : 'text-red-600'}`}>{f.diferenca !== null ? fmt(f.diferenca) : '—'}</p></div>
-                      {f.observacoes && <p className="col-span-2 text-xs text-gray-400 italic">&quot;{f.observacoes}&quot;</p>}
-                    </div>
-                  )}
-                </div>
-              )
-            })}
-          </div>
-        </div>
-      )}
+      {historico.length > 0 && <section className="rounded-xl border bg-white p-5">
+        <h2 className="mb-3 font-semibold">Histórico de fechamentos</h2>
+        {historico.map(f => <details key={f.id} className="border-t py-3 text-sm">
+          <summary className="cursor-pointer">{dataBR(f.data)} · {f.conciliacao ? 'Conferência de gaveta' : 'Fechamento anterior'} · Diferença: {moeda(Number(f.diferenca))}</summary>
+          <p className="mt-1">Vendas: {moeda(Number(f.total_vendas))} · Valor conferido: {moeda(Number(f.valor_fisico))}</p>
+          {f.conciliacao && dias.map(meio => <p key={meio}>{eletronicPayment[meio]}: {f.conciliacao?.eletronicos[meio].conferido == null ? 'Não conferido' : moeda(f.conciliacao.eletronicos[meio].conferido!)}</p>)}
+          {f.observacoes && <p>{f.observacoes}</p>}
+        </details>)}
+      </section>}
     </div>
   )
 }
