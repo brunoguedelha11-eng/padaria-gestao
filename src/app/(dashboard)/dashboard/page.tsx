@@ -2,18 +2,17 @@
 
 import { useEffect, useState } from 'react'
 import { createClient } from '@/lib/supabase/client'
-import { format, startOfMonth, endOfMonth } from 'date-fns'
+import { addDays, format } from 'date-fns'
+import { hojeISO, periodoMensal } from '@/lib/financeiro'
 import { ptBR } from 'date-fns/locale'
 import { TrendingUp, Package, Recycle, BarChart3, ChefHat, AlertTriangle, MessageCircle, Copy, Check } from 'lucide-react'
 import Link from 'next/link'
 
-const hoje = format(new Date(), 'yyyy-MM-dd')
-const mesAtual = format(new Date(), 'yyyy-MM')
-const inicioMes = startOfMonth(new Date()).toISOString().split('T')[0]
-const fimMes = endOfMonth(new Date()).toISOString().split('T')[0]
-
 export default function DashboardPage() {
   const supabase = createClient()
+  const hoje = hojeISO()
+  const dataLocal = new Date(hoje + 'T12:00:00')
+  const { inicio: inicioMes, fim: fimMes, referencia: mesAtual } = periodoMensal(dataLocal)
   const [vendaHoje, setVendaHoje] = useState(0)
   const [vendasMes, setVendasMes] = useState(0)
   const [metaVendas, setMetaVendas] = useState(0)
@@ -21,32 +20,48 @@ export default function DashboardPage() {
   const [producaoHoje, setProducaoHoje] = useState<{ produto: string; produzido: number; descartado: number }[]>([])
   const [custosMes, setCustosMes] = useState(0)
   const [loading, setLoading] = useState(true)
+  const [erro, setErro] = useState('')
+  const [pendencias, setPendencias] = useState({ caixaFechado: false, compras: 0, encomendas: 0, estoque: 0 })
 
   useEffect(() => { fetchData() }, [])
 
   async function fetchData() {
+    const ate = format(addDays(dataLocal, 7), 'yyyy-MM-dd')
     const [
       { data: vendasHojeData },
-      { data: vendasMesData },
+      { data: vendasMesData, error: erroVendas },
       { data: metaData },
-      { data: comprasData },
+      { data: comprasData, error: erroCompras },
       { data: producaoData },
-      { data: custosFixosData },
-      { data: custosVarData },
+      { data: custosFixosData, error: erroFixos },
+      { data: custosVarData, error: erroVariaveis },
+      { count: caixaFechado },
+      { count: comprasAVencer },
+      { count: encomendas },
+      { data: estoque },
     ] = await Promise.all([
       supabase.from('vendas').select('total').eq('data', hoje),
       supabase.from('vendas').select('total').gte('data', inicioMes).lte('data', fimMes),
       supabase.from('metas').select('meta_vendas').eq('mes_referencia', mesAtual).single(),
-      supabase.from('itens_compra').select('total, compras(data)').gte('compras.data', inicioMes).lte('compras.data', fimMes),
+      supabase.rpc('total_compras_periodo', { p_inicio: inicioMes, p_fim: fimMes }),
       supabase.from('producao').select('produto, produzido, descartado').eq('data', hoje),
       supabase.from('custos_fixos').select('valor').eq('mes_referencia', mesAtual),
       supabase.from('custos_variaveis').select('valor').gte('data', inicioMes).lte('data', fimMes),
+      supabase.from('caixa_diario').select('id', { count: 'exact', head: true }).eq('data', hoje),
+      supabase.from('compras').select('id', { count: 'exact', head: true }).eq('pago', false).lte('data_vencimento', ate),
+      supabase.from('encomendas').select('id', { count: 'exact', head: true }).eq('status', 'pendente').lte('data_entrega', ate),
+      supabase.from('estoque_ingredientes').select('quantidade_atual, quantidade_minima'),
     ])
 
+    if (erroVendas || erroCompras || erroFixos || erroVariaveis) setErro('Os totais do mês não puderam ser atualizados.')
+    setPendencias({
+      caixaFechado: Boolean(caixaFechado), compras: comprasAVencer || 0, encomendas: encomendas || 0,
+      estoque: (estoque || []).filter(i => Number(i.quantidade_atual) < Number(i.quantidade_minima)).length,
+    })
     setVendaHoje(vendasHojeData?.reduce((s, v) => s + v.total, 0) || 0)
     setVendasMes(vendasMesData?.reduce((s, v) => s + v.total, 0) || 0)
     setMetaVendas(metaData?.meta_vendas || 0)
-    setComprasMes(comprasData?.reduce((s, c) => s + c.total, 0) || 0)
+    setComprasMes(Number(comprasData) || 0)
     setProducaoHoje(producaoData || [])
     const totalCF = custosFixosData?.reduce((s, c) => s + c.valor, 0) || 0
     const totalCV = custosVarData?.reduce((s, c) => s + c.valor, 0) || 0
@@ -57,7 +72,7 @@ export default function DashboardPage() {
   const [copiado, setCopiado] = useState(false)
 
   function gerarResumoWhatsApp() {
-    const diaNomeFull = format(new Date(), "EEEE, dd/MM/yyyy", { locale: ptBR })
+    const diaNomeFull = format(dataLocal, "EEEE, dd/MM/yyyy", { locale: ptBR })
     const linhasProd = producaoHoje.map(p => {
       const taxa = p.produzido > 0 ? ((p.descartado / p.produzido) * 100).toFixed(1) : '0'
       return `  • ${p.produto}: ${p.produzido} produzidos, ${p.descartado} descartados (${taxa}%)`
@@ -67,7 +82,7 @@ export default function DashboardPage() {
 
 💰 *Vendas hoje:* ${fmt(vendaHoje)}
 📈 *Vendas no mês:* ${fmt(vendasMes)}${metaVendas > 0 ? ` (${((vendasMes / metaVendas) * 100).toFixed(0)}% da meta)` : ''}
-🛒 *Compras no mês:* ${fmt(comprasMes)}
+🛒 *Compras registradas no mês:* ${fmt(comprasMes)}
 📉 *Custos no mês:* ${fmt(custosMes)}
 ✅ *Resultado estimado:* ${fmt(lucroEstimado)}
 
@@ -84,13 +99,15 @@ _Gerado pela Gestão Padaria_`
   const progressoMeta = metaVendas > 0 ? Math.min((vendasMes / metaVendas) * 100, 100) : 0
   const lucroEstimado = vendasMes - comprasMes - custosMes
   const fmt = (v: number) => `R$ ${v.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}`
-  const diaNome = format(new Date(), "EEEE, dd 'de' MMMM", { locale: ptBR })
+  const diaNome = format(dataLocal, "EEEE, dd 'de' MMMM", { locale: ptBR })
 
   if (loading) return (
     <div className="flex items-center justify-center h-64">
       <div className="text-gray-400 text-sm">Carregando...</div>
     </div>
   )
+
+  if (erro) return <p role="alert" className="rounded-lg bg-red-50 p-3 text-red-800">{erro}</p>
 
   return (
     <div className="max-w-4xl mx-auto space-y-6">
@@ -101,6 +118,15 @@ _Gerado pela Gestão Padaria_`
           <p className="text-gray-400 text-sm capitalize">{diaNome}</p>
         </div>
       </div>
+
+      <section className="grid grid-cols-2 gap-3 lg:grid-cols-4" aria-label="Acompanhar nesta semana">
+        {[
+          { href: '/caixa', texto: pendencias.caixaFechado ? 'Caixa fechado' : 'Fechar caixa de hoje' },
+          { href: '/compras', texto: `${pendencias.compras} compras com vencimento até ${format(addDays(dataLocal, 7), 'dd/MM')}` },
+          { href: '/encomendas', texto: `${pendencias.encomendas} encomendas até ${format(addDays(dataLocal, 7), 'dd/MM')}` },
+          { href: '/estoque', texto: `${pendencias.estoque} ingredientes abaixo do mínimo` },
+        ].map(item => <Link key={item.href} href={item.href} className="rounded-lg border bg-white p-3 text-sm font-medium text-amber-900 hover:border-amber-600">{item.texto}</Link>)}
+      </section>
 
       {/* Vendas de hoje */}
       <div className="grid grid-cols-2 gap-4">
@@ -116,11 +142,11 @@ _Gerado pela Gestão Padaria_`
         </div>
 
         <div className="bg-white rounded-xl p-5 shadow-sm border col-span-2 md:col-span-1">
-          <p className="text-xs text-gray-500 font-medium uppercase tracking-wide">Resultado estimado do mês</p>
+          <p className="text-xs text-gray-500 font-medium uppercase tracking-wide">Resultado operacional estimado</p>
           <p className={`text-3xl font-bold mt-2 ${lucroEstimado >= 0 ? 'text-green-600' : 'text-red-600'}`}>
             {fmt(lucroEstimado)}
           </p>
-          <p className="text-xs text-gray-400 mt-1">Vendas − Compras − Custos</p>
+          <p className="text-xs text-gray-400 mt-1">Vendas − Compras − Custos · {format(dataLocal, 'MM/yyyy')}</p>
         </div>
       </div>
 
@@ -149,11 +175,11 @@ _Gerado pela Gestão Padaria_`
       )}
 
       {/* Cards resumo do mês */}
-      <div className="grid grid-cols-3 gap-4">
+      <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
         <div className="bg-white rounded-xl p-4 shadow-sm border">
           <div className="flex items-center gap-2 mb-2">
             <Package className="w-4 h-4 text-orange-500" />
-            <p className="text-xs text-gray-500 font-medium">Compras no mês</p>
+            <p className="text-xs text-gray-500 font-medium">Compras registradas no mês</p>
           </div>
           <p className="text-xl font-bold text-orange-600">{fmt(comprasMes)}</p>
           <Link href="/compras" className="text-xs text-amber-700 hover:underline mt-1 inline-block">Ver compras →</Link>

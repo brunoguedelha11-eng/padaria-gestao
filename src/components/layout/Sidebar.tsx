@@ -9,22 +9,28 @@ import {
 import { createClient } from '@/lib/supabase/client'
 import { useRouter } from 'next/navigation'
 
-const navItems = [
-  { href: '/dashboard', label: 'Início', icon: LayoutDashboard },
-  { href: '/vendas', label: 'Vendas Diárias', icon: ShoppingCart },
-  { href: '/compras', label: 'Compras', icon: Package },
-  { href: '/balanco', label: 'Balanço Financeiro', icon: BarChart3 },
-  { href: '/producao', label: 'Produção e Desperdício', icon: Recycle },
-  { href: '/produtos', label: 'Produtos', icon: BookOpen },
-  { href: '/receitas', label: 'Receitas e Preços', icon: UtensilsCrossed },
-  { href: '/estoque', label: 'Estoque', icon: Boxes },
-  { href: '/encomendas', label: 'Encomendas', icon: ShoppingBag },
-  { href: '/caixa', label: 'Fechamento do Caixa', icon: Wallet },
-  { href: '/metas', label: 'Metas', icon: Target },
-  { href: '/relatorios', label: 'Relatórios', icon: TrendingUp },
-  { href: '/assistente', label: 'Assistente IA', icon: Bot },
-  { href: '/alertas', label: 'Alertas', icon: Bell },
-  { href: '/exportar', label: 'Exportar Dados', icon: Download },
+const navGroups = [
+  { name: '', items: [{ href: '/dashboard', label: 'Início', icon: LayoutDashboard }] },
+  { name: 'Operação', items: [
+    { href: '/producao', label: 'Produção e Desperdício', icon: Recycle },
+    { href: '/encomendas', label: 'Encomendas', icon: ShoppingBag },
+    { href: '/estoque', label: 'Estoque', icon: Boxes },
+    { href: '/produtos', label: 'Produtos', icon: BookOpen },
+    { href: '/receitas', label: 'Receitas e Preços', icon: UtensilsCrossed },
+  ] },
+  { name: 'Financeiro', items: [
+    { href: '/vendas', label: 'Vendas Diárias', icon: ShoppingCart },
+    { href: '/compras', label: 'Compras', icon: Package },
+    { href: '/caixa', label: 'Fechamento do Caixa', icon: Wallet },
+    { href: '/balanco', label: 'Balanço Financeiro', icon: BarChart3 },
+  ] },
+  { name: 'Gestão', items: [
+    { href: '/alertas', label: 'Alertas', icon: Bell },
+    { href: '/metas', label: 'Metas', icon: Target },
+    { href: '/relatorios', label: 'Relatórios', icon: TrendingUp },
+    { href: '/assistente', label: 'Assistente IA', icon: Bot },
+    { href: '/exportar', label: 'Exportar Dados', icon: Download },
+  ] },
 ]
 
 interface SidebarProps {
@@ -72,10 +78,12 @@ export default function Sidebar({ isOpen, onClose }: SidebarProps) {
         </div>
 
         <nav className="flex-1 p-4 space-y-1 overflow-y-auto">
-          {navItems.map(({ href, label, icon: Icon }) => {
+          {navGroups.map(({ name, items }) => <div key={name} className="pb-2">
+            {name && <p className="px-3 pt-2 text-xs font-medium text-amber-200">{name}</p>}
+            {items.map(({ href, label, icon: Icon }) => {
             const active = pathname === href || (href !== '/dashboard' && pathname.startsWith(href))
             return (
-              <Link key={href} href={href} onClick={onClose}
+              <Link key={href} href={href} onClick={onClose} aria-current={active ? 'page' : undefined}
                 className={`flex items-center gap-3 px-3 py-2.5 rounded-lg transition-colors text-sm ${
                   active ? 'bg-amber-700 text-white font-medium' : 'text-amber-100 hover:bg-amber-800'
                 }`}>
@@ -83,7 +91,8 @@ export default function Sidebar({ isOpen, onClose }: SidebarProps) {
                 {label}
               </Link>
             )
-          })}
+            })}
+          </div>)}
         </nav>
 
         <div className="p-4 border-t border-amber-700">

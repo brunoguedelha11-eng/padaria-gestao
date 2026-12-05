@@ -73,7 +73,7 @@ export default function ProducaoPage() {
       data: dataForm, produto: it.produto,
       produzido: parseInt(it.produzido),
       descartado: parseInt(it.descartado || '0'),
-      custo_estimado: parseFloat(it.custo_estimado || '0'),
+      custo_estimado: it.custo_estimado === '' ? null : Number(it.custo_estimado),
       user_id: user?.id
     }))
     const { error } = await supabase.from('producao').insert(registros)
@@ -249,7 +249,7 @@ export default function ProducaoPage() {
               <div className="col-span-4">Produto</div>
               <div className="col-span-2">Produzido (un)</div>
               <div className="col-span-2">Descartado (un)</div>
-              <div className="col-span-3">Custo do descarte (R$)</div>
+              <div className="col-span-3">Custo do descarte (R$) · automático pela receita se vazio</div>
               <div className="col-span-1"></div>
             </div>
             {itens.map((item, i) => (

@@ -3,24 +3,18 @@
 import { useState, useEffect } from 'react'
 import { createClient } from '@/lib/supabase/client'
 import { ItemCompra } from '@/types'
-import { format, startOfMonth, endOfMonth, addDays } from 'date-fns'
+import { format } from 'date-fns'
 import { ptBR } from 'date-fns/locale'
-import { Plus, Package, Trash2, Download, ChevronDown, ChevronUp, BarChart2, Pencil, Check, X, AlertCircle, CheckCircle2, Wand2 } from 'lucide-react'
+import { Plus, Package, Trash2, Download, ChevronDown, ChevronUp, BarChart2, Pencil, Check, X, CheckCircle2, Wand2 } from 'lucide-react'
 import { exportToCsv } from '@/lib/exportCsv'
 import MonthNav from '@/components/MonthNav'
+import Pagamentos from '@/components/Pagamentos'
+import { centavos, dataBR, formas, hojeISO, moeda, novaLinha, Pagamento, pagamentosDoFormulario, periodoMensal, resumoPagamentos } from '@/lib/financeiro'
 
 const apresentacoes = ['kg', 'g', 'L', 'mL', 'un', 'cx', 'pct'] as const
-const hoje = format(new Date(), 'yyyy-MM-dd')
-const PAGAMENTOS = [
-  { value: 'debito', label: 'Débito', imediato: true },
-  { value: 'pix', label: 'Pix', imediato: true },
-  { value: 'credito', label: 'Crédito', imediato: false },
-  { value: 'boleto', label: 'Boleto (7 dias)', imediato: false },
-]
-
 interface CompraComItens {
   id: string; data: string; fornecedor: string; user_id: string
-  forma_pagamento: string; data_vencimento?: string; pago: boolean
+  forma_pagamento: string; data_vencimento?: string; pago: boolean; pagamentos?: Pagamento[] | null
   itens_compra: ItemCompra[]
 }
 
@@ -28,7 +22,7 @@ interface ItemEditavel extends ItemCompra {
   editando?: boolean; _quantidade?: string; _valor_unitario?: string; _produto?: string; _apresentacao?: string
 }
 
-const formVazio = { data: hoje, fornecedor: '', forma_pagamento: 'debito', data_vencimento: '' }
+const formVazio = () => ({ data: hojeISO(), fornecedor: '' })
 
 export default function ComprasPage() {
   const supabase = createClient()
@@ -38,6 +32,31 @@ export default function ComprasPage() {
   const [verResumo, setVerResumo] = useState(false)
   const [loading, setLoading] = useState(false)
   const [form, setForm] = useState(formVazio)
+  const [linhas, setLinhas] = useState([novaLinha()])
+  const [erro, setErro] = useState('')
+  const [compraId, setCompraId] = useState<string | null>(null)
+  const [editandoCompra, setEditandoCompra] = useState(false)
+
+  function limparFormulario() {
+    setCompraId(null)
+    setEditandoCompra(false)
+    setForm(formVazio())
+    setLinhas([novaLinha()])
+    setItens([{ produto: '', quantidade: '', apresentacao: 'un', valor_unitario: '' }])
+  }
+
+  function editarCompra(compra: CompraComItens) {
+    if (!compra.pagamentos) return
+    setErro('')
+    setCompraId(compra.id)
+    setEditandoCompra(true)
+    setForm({ data: compra.data, fornecedor: compra.fornecedor })
+    setItens(compra.itens_compra.map(i => ({
+      produto: i.produto, quantidade: String(i.quantidade), apresentacao: i.apresentacao, valor_unitario: String(i.valor_unitario),
+    })))
+    setLinhas(compra.pagamentos.map(p => ({ ...p, valor: String(p.valor) })))
+    document.getElementById('form-compra')?.scrollIntoView({ behavior: 'smooth' })
+  }
   const [itens, setItens] = useState([{ produto: '', quantidade: '', apresentacao: 'un', valor_unitario: '' }])
   const [itensEditaveis, setItensEditaveis] = useState<Record<string, ItemEditavel[]>>({})
   const [produtos, setProdutos] = useState<{ nome: string; unidade: string }[]>([])
@@ -48,17 +67,6 @@ export default function ComprasPage() {
 
   useEffect(() => { fetchCompras() }, [mes])
   useEffect(() => { fetchProdutos() }, [])
-
-  // Calcula vencimento automático ao mudar pagamento ou data
-  useEffect(() => {
-    if (form.forma_pagamento === 'credito') {
-      setForm(f => ({ ...f, data_vencimento: format(addDays(new Date(f.data + 'T12:00:00'), 30), 'yyyy-MM-dd') }))
-    } else if (form.forma_pagamento === 'boleto') {
-      setForm(f => ({ ...f, data_vencimento: format(addDays(new Date(f.data + 'T12:00:00'), 7), 'yyyy-MM-dd') }))
-    } else {
-      setForm(f => ({ ...f, data_vencimento: '' }))
-    }
-  }, [form.forma_pagamento, form.data])
 
   async function fetchProdutos() {
     const { data } = await supabase.from('produtos').select('nome, unidade').in('categoria', ['compra', 'ambos']).order('nome')
@@ -96,8 +104,7 @@ export default function ComprasPage() {
   }
 
   async function fetchCompras() {
-    const inicio = startOfMonth(mes).toISOString().split('T')[0]
-    const fim = endOfMonth(mes).toISOString().split('T')[0]
+    const { inicio, fim } = periodoMensal(mes)
     const { data } = await supabase.from('compras').select('*, itens_compra(*)')
       .gte('data', inicio).lte('data', fim).order('data', { ascending: false })
     if (data) {
@@ -114,42 +121,51 @@ export default function ComprasPage() {
     const novo = [...itens]; novo[i] = { ...novo[i], [field]: value }; setItens(novo)
   }
 
+  const totalFormulario = itens.reduce((s, i) => s + centavos(Number(i.quantidade) * Number(i.valor_unitario)), 0) / 100
+
   async function handleSubmit(e: React.FormEvent) {
-    e.preventDefault(); setLoading(true)
-    const { data: { user } } = await supabase.auth.getUser()
-    const imediato = ['debito', 'pix'].includes(form.forma_pagamento)
-    const { data: compra, error } = await supabase.from('compras').insert({
-      data: form.data, fornecedor: form.fornecedor, user_id: user?.id,
-      forma_pagamento: form.forma_pagamento,
-      data_vencimento: form.data_vencimento || null,
-      pago: imediato
-    }).select().single()
-    if (error) { alert('Erro: ' + error.message); setLoading(false); return }
-    if (compra) {
-      const itensData = itens.map(it => ({ compra_id: compra.id, produto: it.produto, quantidade: parseFloat(it.quantidade), apresentacao: it.apresentacao, valor_unitario: parseFloat(it.valor_unitario), total: parseFloat(it.quantidade) * parseFloat(it.valor_unitario) }))
-      const { error: err2 } = await supabase.from('itens_compra').insert(itensData)
-      if (err2) alert('Erro nos itens: ' + err2.message)
-    }
-    setForm(formVazio)
-    setItens([{ produto: '', quantidade: '', apresentacao: 'un', valor_unitario: '' }])
-    fetchCompras(); setLoading(false)
+    e.preventDefault()
+    if (loading) return
+    const pagamentos = pagamentosDoFormulario(linhas, totalFormulario, form.data)
+    if (!pagamentos) { setErro('Confira os valores, as formas e os vencimentos do pagamento.'); return }
+    setErro('')
+    setLoading(true)
+    const id = compraId || crypto.randomUUID()
+    setCompraId(id)
+    const { error } = await supabase.rpc('registrar_compra', {
+      p_id: id, p_data: form.data, p_fornecedor: form.fornecedor,
+      p_itens: itens.map(i => ({ ...i, quantidade: Number(i.quantidade), valor_unitario: Number(i.valor_unitario) })),
+      p_pagamentos: pagamentos, p_editar: editandoCompra,
+    })
+    setLoading(false)
+    if (error) { setErro(error.message); return }
+    limparFormulario()
+    if (periodoMensal(mes).referencia !== form.data.slice(0, 7)) setMes(new Date(form.data + 'T12:00:00'))
+    else fetchCompras()
   }
 
-  async function marcarPago(id: string) {
-    await supabase.from('compras').update({ pago: true }).eq('id', id)
+  async function marcarPago(compra: CompraComItens, indice?: number) {
+    if (loading) return
+    setLoading(true)
+    const { error } = await supabase.rpc('baixar_pagamento_compra', {
+      p_id: compra.id, p_indice: indice ?? null, p_data: hojeISO(),
+    })
+    setLoading(false)
+    if (error) { setErro(error.message); return }
     fetchCompras()
   }
 
   async function deletarCompra(id: string) {
     if (!confirm('Apagar esta compra e todos os seus itens?')) return
-    await supabase.from('itens_compra').delete().eq('compra_id', id)
-    await supabase.from('compras').delete().eq('id', id)
+    const { error } = await supabase.from('compras').delete().eq('id', id)
+    if (error) { setErro(error.message); return }
     fetchCompras()
   }
 
   async function deletarItem(itemId: string) {
     if (!confirm('Apagar este item?')) return
-    await supabase.from('itens_compra').delete().eq('id', itemId)
+    const { error } = await supabase.from('itens_compra').delete().eq('id', itemId)
+    if (error) { setErro(error.message); return }
     fetchCompras()
   }
 
@@ -175,8 +191,14 @@ export default function ComprasPage() {
     fetchCompras()
   }
 
-  const totalMes = compras.filter(c => c.pago).reduce((s, c) => s + (c.itens_compra?.reduce((si, i) => si + Number(i.total), 0) || 0), 0)
-  const totalPendente = compras.filter(c => !c.pago).reduce((s, c) => s + (c.itens_compra?.reduce((si, i) => si + Number(i.total), 0) || 0), 0)
+  function totalPorSituacao(pago: boolean) {
+    return compras.reduce((s, compra) => {
+      if (compra.pagamentos) return s + compra.pagamentos.filter(p => p.pago === pago).reduce((subtotal, p) => subtotal + Number(p.valor), 0)
+      return compra.pago === pago ? s + compra.itens_compra.reduce((subtotal, i) => subtotal + Number(i.total), 0) : s
+    }, 0)
+  }
+  const totalMes = totalPorSituacao(true)
+  const totalPendente = totalPorSituacao(false)
 
   const resumoProdutos = compras.flatMap(c => c.itens_compra || []).reduce((acc, it) => {
     const key = `${it.produto}__${it.apresentacao}`
@@ -186,7 +208,7 @@ export default function ComprasPage() {
   }, {} as Record<string, { produto: string; apresentacao: string; quantidade: number; total: number }>)
   const resumoLista = Object.values(resumoProdutos).sort((a, b) => b.total - a.total)
 
-  const pagamentoSelecionado = PAGAMENTOS.find(p => p.value === form.forma_pagamento)
+
 
   return (
     <div className="max-w-4xl mx-auto space-y-6">
@@ -205,7 +227,7 @@ export default function ComprasPage() {
             className={`flex items-center gap-2 text-sm border rounded-lg px-3 py-2 transition-colors ${verResumo ? 'bg-amber-700 text-white border-amber-700' : 'border-gray-300 hover:bg-gray-50'}`}>
             <BarChart2 className="w-4 h-4" /> Resumo
           </button>
-          <button onClick={() => exportToCsv('compras', compras.flatMap(c => (c.itens_compra || []).map(i => ({ Data: c.data, Fornecedor: c.fornecedor, Produto: i.produto, Quantidade: i.quantidade, Apresentação: i.apresentacao, 'Valor Unit.': i.valor_unitario, Total: i.total, Pagamento: c.forma_pagamento, Pago: c.pago ? 'Sim' : 'Não' }))))}
+          <button onClick={() => exportToCsv('compras', compras.flatMap(c => (c.itens_compra || []).map(i => ({ Data: c.data, Fornecedor: c.fornecedor, Produto: i.produto, Quantidade: i.quantidade, Apresentação: i.apresentacao, 'Valor Unit.': i.valor_unitario, Total: i.total, Pagamento: c.pagamentos ? resumoPagamentos(c.pagamentos) : formas[c.forma_pagamento as keyof typeof formas] || c.forma_pagamento, Pago: c.pago ? 'Sim' : 'Não' }))))}
             className="flex items-center gap-2 text-sm border border-gray-300 rounded-lg px-3 py-2 hover:bg-gray-50 transition-colors">
             <Download className="w-4 h-4" /> CSV
           </button>
@@ -298,7 +320,7 @@ export default function ComprasPage() {
 
       <div className="bg-white rounded-xl p-6 shadow-sm border">
         <h2 className="font-semibold text-gray-800 mb-4 flex items-center gap-2"><Plus className="w-4 h-4" />Nova compra</h2>
-        <form onSubmit={handleSubmit} className="space-y-4">
+        <form id="form-compra" onSubmit={handleSubmit} className="space-y-4">
           <div className="grid grid-cols-2 gap-4">
             <div>
               <label className="text-xs font-medium text-gray-600">Data</label>
@@ -310,31 +332,6 @@ export default function ComprasPage() {
               <input value={form.fornecedor} onChange={e => setForm({ ...form, fornecedor: e.target.value })} placeholder="Nome do fornecedor" required
                 className="w-full border rounded-lg px-3 py-2 text-sm mt-1 focus:outline-none focus:ring-2 focus:ring-amber-500" />
             </div>
-          </div>
-
-          {/* Forma de pagamento */}
-          <div className="grid grid-cols-2 gap-4">
-            <div>
-              <label className="text-xs font-medium text-gray-600">Forma de pagamento</label>
-              <div className="grid grid-cols-2 gap-2 mt-1">
-                {PAGAMENTOS.map(p => (
-                  <button key={p.value} type="button" onClick={() => setForm(f => ({ ...f, forma_pagamento: p.value }))}
-                    className={`px-3 py-2 rounded-lg text-sm border transition-colors ${form.forma_pagamento === p.value ? 'bg-amber-700 text-white border-amber-700' : 'border-gray-300 hover:bg-gray-50'}`}>
-                    {p.label}
-                  </button>
-                ))}
-              </div>
-            </div>
-            {!pagamentoSelecionado?.imediato && (
-              <div>
-                <label className="text-xs font-medium text-gray-600">Data de vencimento</label>
-                <input type="date" value={form.data_vencimento} onChange={e => setForm({ ...form, data_vencimento: e.target.value })}
-                  className="w-full border rounded-lg px-3 py-2 text-sm mt-1 focus:outline-none focus:ring-2 focus:ring-amber-500" />
-                <p className="text-xs text-orange-500 mt-1 flex items-center gap-1">
-                  <AlertCircle className="w-3 h-3" /> Será registrado como pagamento pendente
-                </p>
-              </div>
-            )}
           </div>
 
           {/* Chips de produtos rápidos */}
@@ -396,11 +393,10 @@ export default function ComprasPage() {
               <Plus className="w-3 h-3" /> Adicionar item
             </button>
           </div>
+          {editandoCompra && <button type="button" disabled={loading} onClick={limparFormulario} className="text-sm text-amber-800 underline">Cancelar edição</button>}
+          <Pagamentos linhas={linhas} onChange={setLinhas} total={totalFormulario} data={form.data} permitePendente />
           <div className="flex items-center justify-between pt-2 border-t">
-            <div className="text-sm font-medium text-gray-700">
-              Total: <span className="text-amber-700 font-bold">R$ {itens.reduce((s, it) => s + parseFloat(it.quantidade || '0') * parseFloat(it.valor_unitario || '0'), 0).toLocaleString('pt-BR', { minimumFractionDigits: 2 })}</span>
-              {!pagamentoSelecionado?.imediato && <span className="text-orange-500 text-xs ml-2">(pendente até {form.data_vencimento ? format(new Date(form.data_vencimento + 'T12:00:00'), 'dd/MM/yyyy') : '...'})</span>}
-            </div>
+            <div className="text-sm font-medium text-gray-700">Total: <strong>{moeda(totalFormulario)}</strong></div>
             <button type="submit" disabled={loading} className="bg-amber-700 text-white px-6 py-2 rounded-lg text-sm font-medium hover:bg-amber-800 transition-colors disabled:opacity-50">
               {loading ? 'Salvando...' : 'Salvar compra'}
             </button>
@@ -408,6 +404,7 @@ export default function ComprasPage() {
         </form>
       </div>
 
+      {erro && <p role="alert" className="rounded-lg bg-red-50 p-3 text-sm text-red-800">{erro}</p>}
       <div className="bg-white rounded-xl shadow-sm border overflow-hidden">
         <div className="p-4 border-b"><h2 className="font-semibold text-gray-800">Histórico</h2></div>
         {compras.length === 0 ? <p className="text-center text-gray-400 py-8 text-sm">Nenhuma compra neste mês</p> : (
@@ -416,7 +413,7 @@ export default function ComprasPage() {
               const totalCompra = c.itens_compra?.reduce((s, i) => s + Number(i.total), 0) || 0
               const aberto = expandido === c.id
               const itensEd = itensEditaveis[c.id] || []
-              const vencido = !c.pago && c.data_vencimento && c.data_vencimento < hoje
+              const vencido = !c.pago && c.data_vencimento && c.data_vencimento < hojeISO()
               return (
                 <div key={c.id}>
                   <div className={`flex items-center ${vencido ? 'bg-red-50' : ''}`}>
@@ -426,7 +423,7 @@ export default function ComprasPage() {
                         <span className="font-medium text-gray-800">{c.fornecedor}</span>
                         <span className="text-gray-400 text-sm">{format(new Date(c.data + 'T12:00:00'), "dd/MM", { locale: ptBR })}</span>
                         <span className={`text-xs px-2 py-0.5 rounded-full ${c.forma_pagamento === 'debito' ? 'bg-blue-100 text-blue-700' : c.forma_pagamento === 'pix' ? 'bg-green-100 text-green-700' : c.forma_pagamento === 'credito' ? 'bg-purple-100 text-purple-700' : 'bg-orange-100 text-orange-700'}`}>
-                          {c.forma_pagamento}
+                          {c.pagamentos?.length && c.pagamentos.length > 1 ? 'Pagamento dividido' : formas[c.forma_pagamento as keyof typeof formas] || c.forma_pagamento}
                         </span>
                         {!c.pago && (
                           <span className={`text-xs px-2 py-0.5 rounded-full ${vencido ? 'bg-red-100 text-red-700' : 'bg-yellow-100 text-yellow-700'}`}>
@@ -443,8 +440,8 @@ export default function ComprasPage() {
                       </div>
                     </button>
                     <div className="flex items-center gap-1 pr-3">
-                      {!c.pago && (
-                        <button onClick={() => marcarPago(c.id)} title="Marcar como pago"
+                      {!c.pago && !c.pagamentos && (
+                        <button disabled={loading} onClick={() => marcarPago(c)} title="Marcar como pago"
                           className="text-green-400 hover:text-green-600 transition-colors p-1">
                           <CheckCircle2 className="w-4 h-4" />
                         </button>
@@ -454,6 +451,18 @@ export default function ComprasPage() {
                   </div>
                   {aberto && (
                     <div className="px-4 pb-4 bg-gray-50 border-t">
+                      {c.pagamentos && <button type="button" disabled={loading} onClick={() => editarCompra(c)} className="pt-3 text-sm text-amber-800 underline">
+                        Editar itens e pagamentos
+                      </button>}
+                      {c.pagamentos && <ul className="space-y-2 py-3 text-sm">
+                        {c.pagamentos.map((pagamento, indice) => (
+                          <li key={indice} className="flex flex-wrap items-center justify-between gap-2">
+                            <span>{resumoPagamentos([pagamento])}</span>
+                            {!pagamento.pago && <button type="button" disabled={loading} className="text-green-700 underline"
+                              onClick={() => marcarPago(c, indice)}>Marcar como pago hoje</button>}
+                          </li>
+                        ))}
+                      </ul>}
                       <table className="w-full text-sm mt-3">
                         <thead><tr className="text-xs text-gray-500">
                           <th className="text-left pb-2">Produto</th><th className="text-left pb-2">Quantidade</th>
@@ -492,8 +501,8 @@ export default function ComprasPage() {
                                   <td className="py-2 text-gray-600">R$ {Number(it.valor_unitario).toFixed(2)}</td>
                                   <td className="py-2 text-right font-semibold">R$ {Number(it.total).toFixed(2)}</td>
                                   <td className="py-2 pl-2"><div className="flex gap-1">
-                                    <button onClick={() => iniciarEdicaoItem(c.id, it.id)} className="text-gray-400 hover:text-amber-600"><Pencil className="w-3.5 h-3.5" /></button>
-                                    <button onClick={() => deletarItem(it.id)} className="text-gray-400 hover:text-red-500"><Trash2 className="w-3.5 h-3.5" /></button>
+                                    <button onClick={() => c.pagamentos ? editarCompra(c) : iniciarEdicaoItem(c.id, it.id)} className="text-gray-400 hover:text-amber-600"><Pencil className="w-3.5 h-3.5" /></button>
+                                    <button onClick={() => c.pagamentos ? editarCompra(c) : deletarItem(it.id)} className="text-gray-400 hover:text-red-500"><Trash2 className="w-3.5 h-3.5" /></button>
                                   </div></td>
                                 </>
                               )}

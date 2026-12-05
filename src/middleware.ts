@@ -25,6 +25,8 @@ export async function middleware(request: NextRequest) {
 
   const { data: { user } } = await supabase.auth.getUser()
 
+  if (['/login/redefinir', '/login/recuperar'].includes(request.nextUrl.pathname)) return supabaseResponse
+
   const isAuthPage = request.nextUrl.pathname.startsWith('/login')
   const isPublic = request.nextUrl.pathname === '/'
   const isFuncionarioPage = request.nextUrl.pathname.startsWith('/funcionario')
@@ -66,7 +68,7 @@ export async function middleware(request: NextRequest) {
       .eq('id', user.id)
       .single()
 
-    if (perfil?.perfil === 'funcionario') {
+    if (perfil?.perfil !== 'proprietario') {
       return NextResponse.redirect(new URL('/funcionario', request.url))
     }
   }

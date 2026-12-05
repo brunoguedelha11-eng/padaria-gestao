@@ -1,203 +1,190 @@
 'use client'
 
-import { useState, useEffect } from 'react'
-import { createClient } from '@/lib/supabase/client'
-import { CustoFixo, GastoPessoal, CustoVariavel } from '@/types'
-import { format, startOfMonth, endOfMonth } from 'date-fns'
-import { BarChart3, Plus, Trash2, Download } from 'lucide-react'
-import { exportToCsv } from '@/lib/exportCsv'
+import { useEffect, useState } from 'react'
+import { BarChart3, Download, Pencil, Trash2 } from 'lucide-react'
 import MonthNav from '@/components/MonthNav'
+import Pagamentos from '@/components/Pagamentos'
+import { createClient } from '@/lib/supabase/client'
+import { exportToCsv } from '@/lib/exportCsv'
+import { centavos, dataBR, hojeISO, LinhaPagamento, moeda, novaLinha, Pagamento, pagamentosDoFormulario, periodoMensal, resumoPagamentos } from '@/lib/financeiro'
 
-const categoriasFixas = ['Salários', 'Vales', 'Aluguel', 'Energia', 'Internet', 'Impostos', 'Taxas de cartão', 'Outros']
-const categoriasVariaveis = ['Manutenção', 'Embalagens', 'Combustível', 'Frete', 'Marketing', 'Limpeza', 'Serviços terceiros', 'Outros']
-const hoje = format(new Date(), 'yyyy-MM-dd')
+const grupos = {
+  gastos_fixos: { nome: 'Gastos fixos', categorias: ['Aluguel', 'Energia', 'Internet', 'Salários', 'Impostos', 'Outros'] },
+  custos_fixos: { nome: 'Custos fixos', categorias: ['Salários', 'Vales', 'Aluguel', 'Energia', 'Internet', 'Impostos', 'Taxas de cartão', 'Outros'] },
+  custos_variaveis: { nome: 'Custos variáveis', categorias: ['Manutenção', 'Embalagens', 'Combustível', 'Frete', 'Marketing', 'Limpeza', 'Serviços terceiros', 'Outros'] },
+  gastos_pessoais: { nome: 'Gastos pessoais', categorias: [] },
+}
+
+type Grupo = keyof typeof grupos
+interface Lancamento {
+  id: string
+  data?: string | null
+  categoria?: string
+  descricao?: string | null
+  observacoes?: string | null
+  valor: number
+  pagamentos?: Pagamento[] | null
+  tipo?: string
+}
+const tabela = (tipo: Grupo) => tipo === 'gastos_fixos' ? 'custos_fixos' : tipo
+const chaves = Object.keys(grupos) as Grupo[]
+const campo = 'w-full rounded-lg border px-3 py-2 text-sm'
 
 export default function BalancoPage() {
   const supabase = createClient()
   const [mes, setMes] = useState(new Date())
-  const [custosFixos, setCustosFixos] = useState<CustoFixo[]>([])
-  const [gastosPessoais, setGastosPessoais] = useState<GastoPessoal[]>([])
-  const [custosVariaveis, setCustosVariaveis] = useState<CustoVariavel[]>([])
-  const [totalVendasMes, setTotalVendasMes] = useState(0)
-  const [totalComprasMes, setTotalComprasMes] = useState(0)
-  const [formFixo, setFormFixo] = useState({ categoria: categoriasFixas[0], valor: '', descricao: '' })
-  const [formPessoal, setFormPessoal] = useState({ data: hoje, descricao: '', valor: '' })
-  const [formVariavel, setFormVariavel] = useState({ data: hoje, categoria: categoriasVariaveis[0], descricao: '', valor: '' })
+  const [lancamentos, setLancamentos] = useState<Record<Grupo, Lancamento[]>>({ gastos_fixos: [], custos_fixos: [], custos_variaveis: [], gastos_pessoais: [] })
+  const [movimento, setMovimento] = useState({ vendas: 0, compras: 0 })
+  const [grupo, setGrupo] = useState<Grupo>('custos_fixos')
+  const [form, setForm] = useState({ data: hojeISO(), categoria: grupos.custos_fixos.categorias[0], descricao: '', observacoes: '', valor: '' })
+  const [linhas, setLinhas] = useState<LinhaPagamento[]>([novaLinha()])
+  const [editando, setEditando] = useState<string | null>(null)
+  const [erro, setErro] = useState('')
+  const [carregando, setCarregando] = useState(true)
+  const [salvando, setSalvando] = useState(false)
+  const [recarregar, setRecarregar] = useState(0)
 
-  useEffect(() => { fetchData() }, [mes])
-
-  async function fetchData() {
-    const mesRef = format(mes, 'yyyy-MM')
-    const inicio = startOfMonth(mes).toISOString().split('T')[0]
-    const fim = endOfMonth(mes).toISOString().split('T')[0]
-
-    const [{ data: cf }, { data: gp }, { data: cv }, { data: vendas }, { data: compras }] = await Promise.all([
-      supabase.from('custos_fixos').select('*').eq('mes_referencia', mesRef),
+  useEffect(() => {
+    let cancelado = false
+    const { inicio, fim, referencia } = periodoMensal(mes)
+    setCarregando(true)
+    Promise.all([
+      supabase.from('custos_fixos').select('*').eq('mes_referencia', referencia),
+      supabase.from('custos_variaveis').select('*').gte('data', inicio).lte('data', fim),
       supabase.from('gastos_pessoais').select('*').gte('data', inicio).lte('data', fim),
-      supabase.from('custos_variaveis').select('*').gte('data', inicio).lte('data', fim).order('data', { ascending: false }),
       supabase.from('vendas').select('total').gte('data', inicio).lte('data', fim),
-      supabase.from('itens_compra').select('total, compras!inner(data, pago)').eq('compras.pago', true).gte('compras.data', inicio).lte('compras.data', fim),
-    ])
-    if (cf) setCustosFixos(cf)
-    if (gp) setGastosPessoais(gp)
-    if (cv) setCustosVariaveis(cv)
-    if (vendas) setTotalVendasMes(vendas.reduce((s, v) => s + v.total, 0))
-    if (compras) setTotalComprasMes(compras.reduce((s, c) => s + c.total, 0))
+      supabase.rpc('total_compras_periodo', { p_inicio: inicio, p_fim: fim }),
+    ]).then(([fixos, variaveis, pessoais, vendas, compras]) => {
+      if (cancelado) return
+      if ([fixos, variaveis, pessoais, vendas, compras].some(r => r.error)) {
+        setErro('Não foi possível carregar o balanço deste mês.')
+        return
+      }
+      const fixosDoMes: Lancamento[] = fixos.data || []
+      setLancamentos({ gastos_fixos: fixosDoMes.filter(r => r.tipo === 'gasto_fixo'), custos_fixos: fixosDoMes.filter(r => r.tipo !== 'gasto_fixo'), custos_variaveis: variaveis.data || [], gastos_pessoais: pessoais.data || [] })
+      setMovimento({ vendas: (vendas.data || []).reduce((s, v) => s + Number(v.total), 0), compras: Number(compras.data) })
+      setCarregando(false)
+    })
+    return () => { cancelado = true }
+    // The browser client is shared by Supabase.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [mes, recarregar])
+
+  async function salvar(event: React.FormEvent) {
+    event.preventDefault()
+    if (salvando) return
+    const valor = centavos(form.valor) / 100
+    const pagamentos = pagamentosDoFormulario(linhas.map(linha => ({ ...linha, data_pagamento: form.data })), valor, form.data)
+    if (!pagamentos || !form.descricao.trim()) {
+      setErro('Informe a descrição e confira se os pagamentos somam o valor do lançamento.')
+      return
+    }
+    setSalvando(true)
+    setErro('')
+    const registro = {
+      data: form.data, valor, pagamentos, descricao: form.descricao.trim(), observacoes: form.observacoes.trim() || null,
+      ...(grupo !== 'gastos_pessoais' ? { categoria: form.categoria } : {}),
+      ...(tabela(grupo) === 'custos_fixos' ? { mes_referencia: form.data.slice(0, 7), tipo: grupo === 'gastos_fixos' ? 'gasto_fixo' : 'custo_fixo' } : {}),
+    }
+    const { error } = editando
+      ? await supabase.from(tabela(grupo)).update(registro).eq('id', editando)
+      : await supabase.from(tabela(grupo)).insert(registro)
+    setSalvando(false)
+    if (error) { setErro(error.message); return }
+    setEditando(null)
+    setForm(f => ({ ...f, descricao: '', observacoes: '', valor: '' }))
+    setLinhas([novaLinha()])
+    if (periodoMensal(mes).referencia !== form.data.slice(0, 7)) setMes(new Date(form.data + 'T12:00:00'))
+    setRecarregar(n => n + 1)
   }
 
-  async function addCustoFixo(e: React.FormEvent) {
-    e.preventDefault()
-    await supabase.from('custos_fixos').insert({ mes_referencia: format(mes, 'yyyy-MM'), categoria: formFixo.categoria, valor: parseFloat(formFixo.valor), descricao: formFixo.descricao })
-    setFormFixo({ categoria: categoriasFixas[0], valor: '', descricao: '' })
-    fetchData()
+  async function remover(tipo: Grupo, item: Lancamento) {
+    if (!confirm(`Excluir o lançamento de ${moeda(Number(item.valor))}?`)) return
+    const { error } = await supabase.from(tabela(tipo)).delete().eq('id', item.id)
+    if (error) { setErro(error.message); return }
+    setRecarregar(n => n + 1)
   }
 
-  async function addGastoPessoal(e: React.FormEvent) {
-    e.preventDefault()
-    const { error } = await supabase.from('gastos_pessoais').insert({ data: formPessoal.data, descricao: formPessoal.descricao, valor: parseFloat(formPessoal.valor) })
-    if (error) { alert('Erro ao salvar: ' + error.message); return }
-    setFormPessoal({ data: hoje, descricao: '', valor: '' })
-    fetchData()
-  }
-
-  async function addCustoVariavel(e: React.FormEvent) {
-    e.preventDefault()
-    const { error } = await supabase.from('custos_variaveis').insert({ data: formVariavel.data, categoria: formVariavel.categoria, descricao: formVariavel.descricao, valor: parseFloat(formVariavel.valor) })
-    if (error) { alert('Erro ao salvar: ' + error.message); return }
-    setFormVariavel({ data: hoje, categoria: categoriasVariaveis[0], descricao: '', valor: '' })
-    fetchData()
-  }
-
-  async function deleteCustoFixo(id: string) { await supabase.from('custos_fixos').delete().eq('id', id); fetchData() }
-  async function deleteGastoPessoal(id: string) { await supabase.from('gastos_pessoais').delete().eq('id', id); fetchData() }
-  async function deleteCustoVariavel(id: string) { await supabase.from('custos_variaveis').delete().eq('id', id); fetchData() }
-
-  const totalCustosFixos = custosFixos.reduce((s, c) => s + c.valor, 0)
-  const totalGastosPessoais = gastosPessoais.reduce((s, g) => s + g.valor, 0)
-  const totalCustosVariaveis = custosVariaveis.reduce((s, c) => s + c.valor, 0)
-  const resultado = totalVendasMes - totalComprasMes - totalCustosFixos - totalCustosVariaveis - totalGastosPessoais
-  const fmt = (v: number) => `R$ ${v.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}`
+  const somar = (tipo: Grupo) => lancamentos[tipo].reduce((s, r) => s + Number(r.valor), 0)
+  const resultado = movimento.vendas - movimento.compras - somar('custos_fixos') - somar('custos_variaveis') - somar('gastos_fixos')
 
   return (
-    <div className="max-w-4xl mx-auto space-y-6">
-      <div className="flex items-center justify-between">
-        <div className="flex items-center gap-3">
-          <BarChart3 className="w-6 h-6 text-amber-700" />
-          <h1 className="text-2xl font-bold text-gray-800">Balanço Financeiro</h1>
-        </div>
+    <div className="mx-auto max-w-5xl space-y-6">
+      <header className="flex flex-wrap items-center justify-between gap-3">
+        <h1 className="flex items-center gap-2 text-2xl font-bold text-gray-800"><BarChart3 className="text-amber-700" /> Balanço Financeiro</h1>
         <div className="flex items-center gap-3">
           <MonthNav mes={mes} onChange={setMes} />
-          <button
-            onClick={() => exportToCsv('balanco', [
-              ...custosFixos.map(c => ({ Tipo: 'Custo Fixo', Categoria: c.categoria, Descrição: c.descricao || '', Valor: c.valor })),
-              ...custosVariaveis.map(c => ({ Tipo: 'Custo Variável', Categoria: c.categoria, Descrição: c.descricao || '', Valor: c.valor })),
-              ...gastosPessoais.map(g => ({ Tipo: 'Gasto Pessoal', Categoria: g.descricao, Descrição: g.data, Valor: g.valor })),
-            ])}
-            className="flex items-center gap-2 text-sm border border-gray-300 rounded-lg px-3 py-2 hover:bg-gray-50 transition-colors">
-            <Download className="w-4 h-4" /> CSV
-          </button>
+          <button disabled={carregando} className="flex items-center gap-2 rounded-lg border px-3 py-2 text-sm disabled:opacity-50"
+            onClick={() => exportToCsv('balanco', chaves.flatMap(tipo => lancamentos[tipo].map(r => ({
+              Tipo: grupos[tipo].nome, Data: r.data || '', Categoria: r.categoria || '', Descrição: r.descricao || '',
+              Observações: r.observacoes || '', Valor: r.valor, Pagamentos: resumoPagamentos(r.pagamentos),
+            }))))}><Download className="h-4 w-4" /> CSV</button>
         </div>
-      </div>
+      </header>
 
-      <div className="grid grid-cols-2 md:grid-cols-5 gap-4">
+      {erro && <p role="alert" className="rounded-lg bg-red-50 p-3 text-sm text-red-800">{erro}</p>}
+      <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
         {[
-          { label: 'Receita (vendas)', value: totalVendasMes, color: 'text-green-600' },
-          { label: 'Compras', value: totalComprasMes, color: 'text-orange-600' },
-          { label: 'Custos fixos', value: totalCustosFixos, color: 'text-red-600' },
-          { label: 'Custos variáveis', value: totalCustosVariaveis, color: 'text-pink-600' },
-          { label: 'Gastos pessoais', value: totalGastosPessoais, color: 'text-purple-600' },
-        ].map(({ label, value, color }) => (
-          <div key={label} className="bg-white rounded-xl p-4 shadow-sm border">
-            <p className="text-xs text-gray-500">{label}</p>
-            <p className={`text-lg font-bold mt-1 ${color}`}>{fmt(value)}</p>
-          </div>
-        ))}
+          ['Vendas', movimento.vendas], ['Compras registradas', movimento.compras], ['Custos fixos', somar('custos_fixos')], ['Gastos fixos', somar('gastos_fixos')],
+          ['Custos variáveis', somar('custos_variaveis')], ['Gastos pessoais', somar('gastos_pessoais')], ['Resultado operacional estimado', resultado],
+        ].map(([label, valor]) => <div key={label} className="rounded-xl border bg-white p-4">
+          <p className="text-sm text-gray-600">{label}</p><p className="text-xl font-bold">{carregando ? '—' : moeda(Number(valor))}</p>
+        </div>)}
       </div>
 
-      <div className={`rounded-xl p-5 text-center ${resultado >= 0 ? 'bg-green-50 border border-green-200' : 'bg-red-50 border border-red-200'}`}>
-        <p className="text-sm text-gray-600">Resultado líquido do mês</p>
-        <p className={`text-3xl font-bold mt-1 ${resultado >= 0 ? 'text-green-600' : 'text-red-600'}`}>{fmt(resultado)}</p>
-      </div>
-
-      <div className="grid md:grid-cols-3 gap-6">
-        <div className="bg-white rounded-xl p-5 shadow-sm border">
-          <h2 className="font-semibold text-gray-800 mb-3">Custos Fixos</h2>
-          <form onSubmit={addCustoFixo} className="space-y-2 mb-4">
-            <select value={formFixo.categoria} onChange={e => setFormFixo({ ...formFixo, categoria: e.target.value })}
-              className="w-full border rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-amber-500">
-              {categoriasFixas.map(c => <option key={c}>{c}</option>)}
-            </select>
-            <input type="number" step="0.01" value={formFixo.valor} onChange={e => setFormFixo({ ...formFixo, valor: e.target.value })}
-              placeholder="Valor (R$)" required className="w-full border rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-amber-500" />
-            <input value={formFixo.descricao} onChange={e => setFormFixo({ ...formFixo, descricao: e.target.value })}
-              placeholder="Descrição (opcional)" className="w-full border rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-amber-500" />
-            <button type="submit" className="w-full bg-amber-700 text-white py-2 rounded-lg text-sm hover:bg-amber-800"><Plus className="w-3 h-3 inline mr-1" />Adicionar</button>
-          </form>
-          <div className="space-y-2">
-            {custosFixos.map(c => (
-              <div key={c.id} className="flex justify-between items-center text-sm">
-                <div><span className="font-medium">{c.categoria}</span>{c.descricao && <span className="text-gray-400 ml-1">— {c.descricao}</span>}</div>
-                <div className="flex items-center gap-2">
-                  <span className="text-red-600 font-medium">{fmt(c.valor)}</span>
-                  <button onClick={() => deleteCustoFixo(c.id)} className="text-gray-300 hover:text-red-400"><Trash2 className="w-3 h-3" /></button>
-                </div>
-              </div>
-            ))}
+      <section className="rounded-xl border bg-white p-5">
+        <h2 className="mb-4 font-semibold">{editando ? 'Editar lançamento' : 'Novo gasto ou custo'}</h2>
+        <form id="form-lancamento" onSubmit={salvar} className="space-y-4">
+          <div className="grid gap-3 sm:grid-cols-2">
+            <label className="text-sm">Tipo<select className={campo} disabled={Boolean(editando)} value={grupo} onChange={e => {
+              const novo = e.target.value as Grupo
+              setGrupo(novo)
+              setForm(f => ({ ...f, categoria: grupos[novo].categorias[0] || '' }))
+            }}>{chaves.map(tipo => <option key={tipo} value={tipo}>{grupos[tipo].nome}</option>)}</select></label>
+            <label className="text-sm">Data do gasto<input className={campo} type="date" required value={form.data} onChange={e => setForm({ ...form, data: e.target.value })} /></label>
+            {grupos[grupo].categorias.length > 0 && <label className="text-sm">Categoria<select className={campo} value={form.categoria} onChange={e => setForm({ ...form, categoria: e.target.value })}>
+              {grupos[grupo].categorias.map(cat => <option key={cat}>{cat}</option>)}</select></label>}
+            <label className="text-sm">Valor total (R$)<input className={campo} type="number" min="0.01" step="0.01" required value={form.valor} onChange={e => setForm({ ...form, valor: e.target.value })} /></label>
+            <label className="text-sm sm:col-span-2">Descrição<input className={campo} required value={form.descricao} onChange={e => setForm({ ...form, descricao: e.target.value })} placeholder="Ex.: Conta de energia da loja" /></label>
+            <label className="text-sm sm:col-span-2">Observações (opcional)<textarea className={campo} rows={2} value={form.observacoes} onChange={e => setForm({ ...form, observacoes: e.target.value })} /></label>
           </div>
-        </div>
+          <Pagamentos linhas={linhas} onChange={setLinhas} total={Number(form.valor)} data={form.data} />
+          {editando && <button type="button" className="mr-3 text-sm text-amber-800 underline" onClick={() => {
+            setEditando(null)
+            setForm({ data: hojeISO(), categoria: grupos[grupo].categorias[0] || '', descricao: '', observacoes: '', valor: '' })
+            setLinhas([novaLinha()])
+          }}>Cancelar edição</button>}
+          <button className="rounded-lg bg-amber-700 px-4 py-2 font-medium text-white disabled:opacity-50" disabled={salvando}>{salvando ? 'Salvando…' : 'Salvar lançamento'}</button>
+        </form>
+      </section>
 
-        <div className="bg-white rounded-xl p-5 shadow-sm border">
-          <h2 className="font-semibold text-gray-800 mb-3">Custos Variáveis</h2>
-          <form onSubmit={addCustoVariavel} className="space-y-2 mb-4">
-            <input type="date" value={formVariavel.data} onChange={e => setFormVariavel({ ...formVariavel, data: e.target.value })}
-              className="w-full border rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-amber-500" />
-            <select value={formVariavel.categoria} onChange={e => setFormVariavel({ ...formVariavel, categoria: e.target.value })}
-              className="w-full border rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-amber-500">
-              {categoriasVariaveis.map(c => <option key={c}>{c}</option>)}
-            </select>
-            <input type="number" step="0.01" value={formVariavel.valor} onChange={e => setFormVariavel({ ...formVariavel, valor: e.target.value })}
-              placeholder="Valor (R$)" required className="w-full border rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-amber-500" />
-            <input value={formVariavel.descricao} onChange={e => setFormVariavel({ ...formVariavel, descricao: e.target.value })}
-              placeholder="Descrição (opcional)" className="w-full border rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-amber-500" />
-            <button type="submit" className="w-full bg-amber-700 text-white py-2 rounded-lg text-sm hover:bg-amber-800"><Plus className="w-3 h-3 inline mr-1" />Adicionar</button>
-          </form>
-          <div className="space-y-2">
-            {custosVariaveis.map(c => (
-              <div key={c.id} className="flex justify-between items-center text-sm">
-                <div><span className="font-medium">{c.categoria}</span>{c.descricao && <span className="text-gray-400 ml-1">— {c.descricao}</span>}</div>
-                <div className="flex items-center gap-2">
-                  <span className="text-pink-600 font-medium">{fmt(c.valor)}</span>
-                  <button onClick={() => deleteCustoVariavel(c.id)} className="text-gray-300 hover:text-red-400"><Trash2 className="w-3 h-3" /></button>
-                </div>
+      {!carregando && chaves.map(tipo => (
+        <section key={tipo} className="rounded-xl border bg-white p-5">
+          <h2 className="mb-3 font-semibold">{grupos[tipo].nome}</h2>
+          {lancamentos[tipo].length === 0 && <p className="text-sm text-gray-600">Nenhum lançamento neste mês.</p>}
+          {[...lancamentos[tipo]].sort((a, b) => (b.data || '').localeCompare(a.data || '')).map(r => (
+            <article key={r.id} className="flex justify-between gap-3 border-t py-3 text-sm">
+              <div className="min-w-0 break-words">
+                <p className="font-medium">{r.descricao || r.categoria || 'Sem descrição'}</p>
+                <p className="text-gray-600">{dataBR(r.data)}{r.categoria ? ` · ${r.categoria}` : ''}</p>
+                <p className="text-gray-600">{resumoPagamentos(r.pagamentos)}</p>
+                {r.observacoes && <p className="mt-1">{r.observacoes}</p>}
               </div>
-            ))}
-          </div>
-        </div>
-
-        <div className="bg-white rounded-xl p-5 shadow-sm border">
-          <h2 className="font-semibold text-gray-800 mb-3">Gastos Pessoais</h2>
-          <form onSubmit={addGastoPessoal} className="space-y-2 mb-4">
-            <input type="date" value={formPessoal.data} onChange={e => setFormPessoal({ ...formPessoal, data: e.target.value })}
-              className="w-full border rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-amber-500" />
-            <input value={formPessoal.descricao} onChange={e => setFormPessoal({ ...formPessoal, descricao: e.target.value })}
-              placeholder="Descrição" required className="w-full border rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-amber-500" />
-            <input type="number" step="0.01" value={formPessoal.valor} onChange={e => setFormPessoal({ ...formPessoal, valor: e.target.value })}
-              placeholder="Valor (R$)" required className="w-full border rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-amber-500" />
-            <button type="submit" className="w-full bg-amber-700 text-white py-2 rounded-lg text-sm hover:bg-amber-800"><Plus className="w-3 h-3 inline mr-1" />Adicionar</button>
-          </form>
-          <div className="space-y-2">
-            {gastosPessoais.map(g => (
-              <div key={g.id} className="flex justify-between items-center text-sm">
-                <span>{g.descricao}</span>
-                <div className="flex items-center gap-2">
-                  <span className="text-purple-600 font-medium">{fmt(g.valor)}</span>
-                  <button onClick={() => deleteGastoPessoal(g.id)} className="text-gray-300 hover:text-red-400"><Trash2 className="w-3 h-3" /></button>
-                </div>
+              <div className="flex shrink-0 items-start gap-2">
+                <strong>{moeda(Number(r.valor))}</strong>
+                <button type="button" aria-label="Editar lançamento" className="text-amber-800" onClick={() => {
+                  setGrupo(tipo)
+                  setEditando(r.id)
+                  setForm({ data: r.data || '', categoria: r.categoria || grupos[tipo].categorias[0] || '', descricao: r.descricao || '', observacoes: r.observacoes || '', valor: String(r.valor) })
+                  setLinhas(r.pagamentos?.map(p => ({ ...p, valor: String(p.valor) })) || [novaLinha()])
+                  document.getElementById('form-lancamento')?.scrollIntoView({ behavior: 'smooth' })
+                }}><Pencil className="h-4 w-4" /></button>
+                <button type="button" aria-label="Excluir lançamento" onClick={() => remover(tipo, r)} className="text-gray-500 hover:text-red-700"><Trash2 className="h-4 w-4" /></button>
               </div>
-            ))}
-          </div>
-        </div>
-      </div>
+            </article>
+          ))}
+        </section>
+      ))}
     </div>
   )
 }
