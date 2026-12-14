@@ -3,6 +3,7 @@
 import { useState } from 'react'
 import { createClient } from '@/lib/supabase/client'
 import { format } from 'date-fns'
+import { calcularBalancoMensal } from '@/lib/balancoMensal'
 import { periodoMensal, resumoPagamentos } from '@/lib/financeiro'
 import { ptBR } from 'date-fns/locale'
 import { Download, FileSpreadsheet, FileText, Loader2 } from 'lucide-react'
@@ -45,7 +46,19 @@ export default function ExportarPage() {
     const { vendas, compras, custosFixos, custosVar, gastosPessoais, producao } = await fetchTudo()
     const periodo = format(mes, 'MMMM-yyyy')
 
+    const resumo = calcularBalancoMensal(vendas || [], compras || [], custosFixos || [], custosVar || [], gastosPessoais || [])
     exportToExcel([
+      { nome: 'Resumo financeiro', dados: [
+        { Indicador: 'Vendas', Valor: resumo.totalVendas },
+        { Indicador: 'Compras pagas do mês', Valor: resumo.comprasPagas },
+        { Indicador: 'Contas a pagar das compras do mês', Valor: resumo.contasAPagar },
+        { Indicador: 'Custos fixos', Valor: resumo.custosFixos },
+        { Indicador: 'Custos variáveis', Valor: resumo.custosVariaveis },
+        { Indicador: 'Gastos pessoais', Valor: resumo.gastosPessoais },
+        { Indicador: 'Saldo financeiro do mês', Valor: resumo.saldo },
+        { Indicador: 'Saldo após contas a pagar', Valor: resumo.saldoAposContas },
+        { Indicador: 'Saídas avulsas (controle)', Valor: resumo.saidasControle },
+      ] },
       {
         nome: 'Vendas',
         dados: (vendas || []).map(v => ({
@@ -93,12 +106,8 @@ export default function ExportarPage() {
     const { vendas, compras, custosFixos, custosVar, gastosPessoais, producao } = await fetchTudo()
     const periodo = format(mes, "MMMM 'de' yyyy", { locale: ptBR })
 
-    const totalVendas = (vendas || []).reduce((s: number, v: any) => s + v.total, 0)
-    const totalCompras = (compras || []).reduce((s: number, c: any) => s + (c.itens_compra || []).reduce((si: number, i: any) => si + Number(i.total), 0), 0)
-    const totalCF = (custosFixos || []).reduce((s: number, c: any) => s + c.valor, 0)
-    const totalCV = (custosVar || []).reduce((s: number, c: any) => s + c.valor, 0)
-    const totalGP = (gastosPessoais || []).reduce((s: number, g: any) => s + g.valor, 0)
-    const resultado = totalVendas - totalCompras - totalCF - totalCV
+    const resumo = calcularBalancoMensal(vendas || [], compras || [], custosFixos || [], custosVar || [], gastosPessoais || [])
+    const { totalVendas, totalCompras, custosFixos: totalCF, custosVariaveis: totalCV, gastosPessoais: totalGP, saldo: resultado } = resumo
 
     // Dados para os gráficos
     const porData: Record<string, number> = {}
@@ -117,7 +126,7 @@ export default function ExportarPage() {
         { label: 'Crédito', valor: pgto.credito, cor: '#8b5cf6' },
         { label: 'Pix', valor: pgto.pix, cor: '#10b981' },
       ].filter(d => d.valor > 0),
-      resumo: { totalVendas, totalCompras, totalCustos: totalCF + totalCV, resultado }
+      resumo: { totalVendas, totalCompras: resumo.comprasPagas, totalCustos: totalCF + totalCV + totalGP, resultado }
     }
 
     exportToPdf('Relatório Completo da Padaria', [
@@ -161,12 +170,15 @@ export default function ExportarPage() {
         colunas: ['Item', 'Valor'],
         linhas: [
           ['Receita (vendas)', fmtMoeda(totalVendas)],
-          ['Compras', `- ${fmtMoeda(totalCompras)}`],
+          ['Compras pagas do mês', `- ${fmtMoeda(resumo.comprasPagas)}`],
           ['Custos fixos', `- ${fmtMoeda(totalCF)}`],
           ['Custos variáveis', `- ${fmtMoeda(totalCV)}`],
           ['Gastos pessoais', `- ${fmtMoeda(totalGP)}`],
+          ['Contas a pagar das compras do mês (separadas)', fmtMoeda(resumo.contasAPagar)],
+          ['Saldo após contas a pagar', fmtMoeda(resumo.saldoAposContas)],
+          ['Saídas avulsas (controle)', fmtMoeda(resumo.saidasControle)],
         ],
-        total: `Resultado líquido: ${fmtMoeda(resultado)}`
+        total: `Saldo financeiro do mês: ${fmtMoeda(resultado)}`
       },
     ], periodo, chartData)
 

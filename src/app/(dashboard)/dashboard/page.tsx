@@ -3,6 +3,7 @@
 import { useEffect, useState } from 'react'
 import { createClient } from '@/lib/supabase/client'
 import { addDays, format } from 'date-fns'
+import { calcularBalancoMensal } from '@/lib/balancoMensal'
 import { hojeISO, periodoMensal } from '@/lib/financeiro'
 import { ptBR } from 'date-fns/locale'
 import { TrendingUp, Package, Recycle, BarChart3, ChefHat, AlertTriangle, MessageCircle, Copy, Check } from 'lucide-react'
@@ -16,9 +17,9 @@ export default function DashboardPage() {
   const [vendaHoje, setVendaHoje] = useState(0)
   const [vendasMes, setVendasMes] = useState(0)
   const [metaVendas, setMetaVendas] = useState(0)
-  const [comprasMes, setComprasMes] = useState(0)
+  const [balanco, setBalanco] = useState(() => calcularBalancoMensal([], [], [], [], []))
   const [producaoHoje, setProducaoHoje] = useState<{ produto: string; produzido: number; descartado: number }[]>([])
-  const [custosMes, setCustosMes] = useState(0)
+
   const [loading, setLoading] = useState(true)
   const [erro, setErro] = useState('')
   const [pendencias, setPendencias] = useState({ caixaFechado: false, compras: 0, encomendas: 0, estoque: 0 })
@@ -35,25 +36,27 @@ export default function DashboardPage() {
       { data: producaoData },
       { data: custosFixosData, error: erroFixos },
       { data: custosVarData, error: erroVariaveis },
+      { data: pessoaisData, error: erroPessoais },
       { count: caixaFechado },
       { count: comprasAVencer },
       { count: encomendas },
       { data: estoque },
     ] = await Promise.all([
       supabase.from('vendas').select('total').eq('data', hoje),
-      supabase.from('vendas').select('total').gte('data', inicioMes).lte('data', fimMes),
+      supabase.from('vendas').select('total,pix,debito,credito,saidas').gte('data', inicioMes).lte('data', fimMes),
       supabase.from('metas').select('meta_vendas').eq('mes_referencia', mesAtual).single(),
-      supabase.rpc('total_compras_periodo', { p_inicio: inicioMes, p_fim: fimMes }),
+      supabase.from('compras').select('pago,forma_pagamento,pagamentos,data_vencimento,itens_compra(total)').gte('data', inicioMes).lte('data', fimMes),
       supabase.from('producao').select('produto, produzido, descartado').eq('data', hoje),
-      supabase.from('custos_fixos').select('valor').eq('mes_referencia', mesAtual),
-      supabase.from('custos_variaveis').select('valor').gte('data', inicioMes).lte('data', fimMes),
+      supabase.from('custos_fixos').select('valor,pagamentos,categoria,descricao').eq('mes_referencia', mesAtual),
+      supabase.from('custos_variaveis').select('valor,pagamentos,categoria,descricao').gte('data', inicioMes).lte('data', fimMes),
+      supabase.from('gastos_pessoais').select('valor,pagamentos').gte('data', inicioMes).lte('data', fimMes),
       supabase.from('caixa_diario').select('id', { count: 'exact', head: true }).eq('data', hoje),
-      supabase.from('compras').select('id', { count: 'exact', head: true }).eq('pago', false).lte('data_vencimento', ate),
+      supabase.from('compras').select('id', { count: 'exact', head: true }).eq('pago', false).gte('data', inicioMes).lte('data', fimMes).lte('data_vencimento', ate),
       supabase.from('encomendas').select('id', { count: 'exact', head: true }).eq('status', 'pendente').lte('data_entrega', ate),
       supabase.from('estoque_ingredientes').select('quantidade_atual, quantidade_minima'),
     ])
 
-    if (erroVendas || erroCompras || erroFixos || erroVariaveis) setErro('Os totais do mês não puderam ser atualizados.')
+    if (erroVendas || erroCompras || erroFixos || erroVariaveis || erroPessoais) setErro('Os totais do mês não puderam ser atualizados.')
     setPendencias({
       caixaFechado: Boolean(caixaFechado), compras: comprasAVencer || 0, encomendas: encomendas || 0,
       estoque: (estoque || []).filter(i => Number(i.quantidade_atual) < Number(i.quantidade_minima)).length,
@@ -61,11 +64,8 @@ export default function DashboardPage() {
     setVendaHoje(vendasHojeData?.reduce((s, v) => s + v.total, 0) || 0)
     setVendasMes(vendasMesData?.reduce((s, v) => s + v.total, 0) || 0)
     setMetaVendas(metaData?.meta_vendas || 0)
-    setComprasMes(Number(comprasData) || 0)
+    setBalanco(calcularBalancoMensal(vendasMesData || [], comprasData || [], custosFixosData || [], custosVarData || [], pessoaisData || []))
     setProducaoHoje(producaoData || [])
-    const totalCF = custosFixosData?.reduce((s, c) => s + c.valor, 0) || 0
-    const totalCV = custosVarData?.reduce((s, c) => s + c.valor, 0) || 0
-    setCustosMes(totalCF + totalCV)
     setLoading(false)
   }
 
@@ -84,7 +84,10 @@ export default function DashboardPage() {
 📈 *Vendas no mês:* ${fmt(vendasMes)}${metaVendas > 0 ? ` (${((vendasMes / metaVendas) * 100).toFixed(0)}% da meta)` : ''}
 🛒 *Compras registradas no mês:* ${fmt(comprasMes)}
 📉 *Custos no mês:* ${fmt(custosMes)}
-✅ *Resultado estimado:* ${fmt(lucroEstimado)}
+👤 *Gastos pessoais:* ${fmt(balanco.gastosPessoais)}
+💳 *Contas a pagar das compras do mês:* ${fmt(balanco.contasAPagar)}
+✅ *Saldo financeiro do mês:* ${fmt(balanco.saldo)}
+📊 *Resultado operacional estimado:* ${fmt(lucroEstimado)}
 
 🍞 *Produção de hoje:*
 ${linhasProd || '  Nenhuma produção lançada'}
@@ -97,7 +100,9 @@ _Gerado pela Gestão Padaria_`
   }
 
   const progressoMeta = metaVendas > 0 ? Math.min((vendasMes / metaVendas) * 100, 100) : 0
-  const lucroEstimado = vendasMes - comprasMes - custosMes
+  const comprasMes = balanco.totalCompras
+  const custosMes = balanco.custosFixos + balanco.custosVariaveis
+  const lucroEstimado = balanco.operacional
   const fmt = (v: number) => `R$ ${v.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}`
   const diaNome = format(dataLocal, "EEEE, dd 'de' MMMM", { locale: ptBR })
 
@@ -142,14 +147,29 @@ _Gerado pela Gestão Padaria_`
         </div>
 
         <div className="bg-white rounded-xl p-5 shadow-sm border col-span-2 md:col-span-1">
-          <p className="text-xs text-gray-500 font-medium uppercase tracking-wide">Resultado operacional estimado</p>
-          <p className={`text-3xl font-bold mt-2 ${lucroEstimado >= 0 ? 'text-green-600' : 'text-red-600'}`}>
-            {fmt(lucroEstimado)}
+          <p className="text-xs text-gray-500 font-medium uppercase tracking-wide">Saldo financeiro do mês</p>
+          <p className={`text-3xl font-bold mt-2 ${balanco.saldo >= 0 ? 'text-green-600' : 'text-red-600'}`}>
+            {fmt(balanco.saldo)}
           </p>
-          <p className="text-xs text-gray-400 mt-1">Vendas − Compras − Custos · {format(dataLocal, 'MM/yyyy')}</p>
+          <p className="text-xs text-gray-400 mt-1">Vendas − compras pagas − custos − gastos pessoais · {format(dataLocal, 'MM/yyyy')}</p>
         </div>
       </div>
 
+      <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+        {[
+          ['Resultado operacional estimado', balanco.operacional],
+          ['Contas a pagar das compras do mês', balanco.contasAPagar],
+          ['Gastos pessoais', balanco.gastosPessoais],
+          ['Saldo após contas do mês', balanco.saldoAposContas],
+        ].map(([texto, valor]) => <Link key={texto} href="/balanco" className="rounded-xl border bg-white p-3">
+          <p className="text-xs text-gray-600">{texto}</p><p className="mt-1 text-lg font-semibold">{fmt(Number(valor))}</p>
+        </Link>)}
+      </div>
+      <div className="grid gap-3 sm:grid-cols-2">
+        <Link href="/balanco" className="rounded-xl border bg-white p-4"><p className="text-sm text-gray-600">Espécie estimada</p><p className="text-xl font-bold">{fmt(balanco.saldoEspecie)}</p></Link>
+        <Link href="/balanco" className="rounded-xl border bg-white p-4"><p className="text-sm text-gray-600">Conta estimada (antes de ajustes)</p><p className="text-xl font-bold">{fmt(balanco.saldoEletronico)}</p></Link>
+        <p className="text-xs text-gray-600 sm:col-span-2">Estimativas do movimento do mês, antes do saldo inicial, recebimentos pendentes e taxas ainda não lançadas. {balanco.semMeioIdentificado !== 0 && `Pagamentos sem meio identificado: ${fmt(balanco.semMeioIdentificado)}. `} <Link href="/balanco" className="underline">Conferir com os saldos reais</Link>.</p>
+      </div>
       {/* Meta do mês */}
       {metaVendas > 0 && (
         <div className="bg-white rounded-xl p-5 shadow-sm border">

@@ -107,15 +107,15 @@ export function exportToPdf(titulo: string, secoes: SecaoPdf[], periodo: string,
         <p class="card-value">${fmtR(totalVendas)}</p>
       </div>
       <div class="card card-orange">
-        <p class="card-label">Total de Compras</p>
+        <p class="card-label">Compras pagas</p>
         <p class="card-value">${fmtR(totalCompras)}</p>
       </div>
       <div class="card card-red">
-        <p class="card-label">Custos do Mês</p>
+        <p class="card-label">Custos e retiradas</p>
         <p class="card-value">${fmtR(totalCustos)}</p>
       </div>
       <div class="card ${positivo ? 'card-resultado-pos' : 'card-resultado-neg'}">
-        <p class="card-label">Resultado Líquido</p>
+        <p class="card-label">Saldo financeiro do mês</p>
         <p class="card-value">${fmtR(resultado)}</p>
       </div>
     </div>`

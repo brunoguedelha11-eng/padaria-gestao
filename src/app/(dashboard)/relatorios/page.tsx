@@ -5,6 +5,8 @@ import { createClient } from '@/lib/supabase/client'
 import { TrendingUp } from 'lucide-react'
 import { format, startOfMonth, endOfMonth } from 'date-fns'
 import { ptBR } from 'date-fns/locale'
+import { calcularBalancoMensal, BalancoMensal } from '@/lib/balancoMensal'
+import { moeda, periodoMensal } from '@/lib/financeiro'
 import MonthNav from '@/components/MonthNav'
 import {
   Chart as ChartJS, CategoryScale, LinearScale, BarElement,
@@ -22,21 +24,33 @@ export default function RelatoriosPage() {
   const [vendas, setVendas] = useState<any[]>([])
   const [compras, setCompras] = useState<any[]>([])
   const [producao, setProducao] = useState<any[]>([])
+  const [balanco, setBalanco] = useState<BalancoMensal | null>(null)
 
-  useEffect(() => { fetchRelatorios() }, [mes])
+  useEffect(() => {
+    let ativo = true
+    fetchRelatorios(() => ativo)
+    return () => { ativo = false }
+  }, [mes])
 
-  async function fetchRelatorios() {
-    const inicio = startOfMonth(mes).toISOString().split('T')[0]
-    const fim = endOfMonth(mes).toISOString().split('T')[0]
+  async function fetchRelatorios(ativo: () => boolean) {
+    const { inicio, fim, referencia } = periodoMensal(mes)
+    setBalanco(null)
 
-    const [{ data: v }, { data: c }, { data: p }] = await Promise.all([
+    const [vendasResult, comprasResult, producaoResult, fixos, variaveis, pessoais] = await Promise.all([
       supabase.from('vendas').select('*').gte('data', inicio).lte('data', fim).order('data'),
       supabase.from('compras').select('*, itens_compra(total)').gte('data', inicio).lte('data', fim).order('data'),
       supabase.from('producao').select('*').gte('data', inicio).lte('data', fim).order('data'),
+      supabase.from('custos_fixos').select('valor,pagamentos,categoria,descricao').eq('mes_referencia', referencia),
+      supabase.from('custos_variaveis').select('valor,pagamentos,categoria,descricao').gte('data', inicio).lte('data', fim),
+      supabase.from('gastos_pessoais').select('valor,pagamentos').gte('data', inicio).lte('data', fim),
     ])
-    setVendas(v || [])
-    setCompras(c || [])
-    setProducao(p || [])
+    if (!ativo()) return
+    setVendas(vendasResult.data || [])
+    setCompras(comprasResult.data || [])
+    setProducao(producaoResult.data || [])
+    if (![vendasResult, comprasResult, fixos, variaveis, pessoais].some(r => r.error)) {
+      setBalanco(calcularBalancoMensal(vendasResult.data || [], comprasResult.data || [], fixos.data || [], variaveis.data || [], pessoais.data || []))
+    }
   }
 
   // Vendas por dia da semana
@@ -100,6 +114,16 @@ export default function RelatoriosPage() {
         </div>
       </div>
 
+      {balanco && <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+        {[
+          ['Saldo financeiro do mês', balanco.saldo],
+          ['Compras pagas do mês', balanco.comprasPagas],
+          ['Contas a pagar das compras do mês', balanco.contasAPagar],
+          ['Gastos pessoais', balanco.gastosPessoais],
+        ].map(([label, valor]) => <div className="rounded-xl border bg-white p-4" key={String(label)}>
+          <p className="text-sm text-gray-600">{label}</p><p className="text-lg font-semibold">{moeda(Number(valor))}</p>
+        </div>)}
+      </div>}
       {/* Vendas diárias do mês */}
       <div className="bg-white rounded-xl p-5 shadow-sm border">
         <h2 className="font-semibold text-gray-800 mb-4 capitalize">Vendas diárias — {mesLabel}</h2>

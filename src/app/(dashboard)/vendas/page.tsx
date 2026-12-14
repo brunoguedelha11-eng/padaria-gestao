@@ -128,11 +128,11 @@ export default function VendasPage() {
           <div className="grid grid-cols-2 gap-4">
             {[
               { label: 'Data', field: 'data', type: 'date' },
-              { label: 'Dinheiro (R$)', field: 'dinheiro', type: 'number' },
+              { label: 'Dinheiro que sobrou (R$)', field: 'dinheiro', type: 'number' },
               { label: 'Débito (R$)', field: 'debito', type: 'number' },
               { label: 'Crédito (R$)', field: 'credito', type: 'number' },
               { label: 'Pix (R$)', field: 'pix', type: 'number' },
-              { label: 'Saídas de caixa (R$)', field: 'saidas', type: 'number' },
+              { label: 'Saídas de caixa — controle (R$)', field: 'saidas', type: 'number' },
             ].map(({ label, field, type }) => (
               <div key={field}>
                 <label className="text-xs font-medium text-gray-600">{label}</label>
@@ -143,6 +143,7 @@ export default function VendasPage() {
               </div>
             ))}
           </div>
+          <p className="text-xs text-gray-600">Informe o dinheiro que sobrou no dia. As saídas avulsas são apenas para controle e não serão descontadas novamente.</p>
           <div>
             <label className="text-xs font-medium text-gray-600">Observações</label>
             <textarea value={form.obs} onChange={e => setForm({ ...form, obs: e.target.value })}

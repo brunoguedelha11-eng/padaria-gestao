@@ -2,6 +2,8 @@
 
 import { useEffect, useState } from 'react'
 import { BarChart3, Download, Pencil, Trash2 } from 'lucide-react'
+import ConciliacaoMensal from '@/components/ConciliacaoMensal'
+import { calcularBalancoMensal } from '@/lib/balancoMensal'
 import MonthNav from '@/components/MonthNav'
 import Pagamentos from '@/components/Pagamentos'
 import { createClient } from '@/lib/supabase/client'
@@ -34,7 +36,7 @@ export default function BalancoPage() {
   const supabase = createClient()
   const [mes, setMes] = useState(new Date())
   const [lancamentos, setLancamentos] = useState<Record<Grupo, Lancamento[]>>({ gastos_fixos: [], custos_fixos: [], custos_variaveis: [], gastos_pessoais: [] })
-  const [movimento, setMovimento] = useState({ vendas: 0, compras: 0 })
+  const [movimento, setMovimento] = useState(() => calcularBalancoMensal([], [], [], [], []))
   const [grupo, setGrupo] = useState<Grupo>('custos_fixos')
   const [form, setForm] = useState({ data: hojeISO(), categoria: grupos.custos_fixos.categorias[0], descricao: '', observacoes: '', valor: '' })
   const [linhas, setLinhas] = useState<LinhaPagamento[]>([novaLinha()])
@@ -52,8 +54,8 @@ export default function BalancoPage() {
       supabase.from('custos_fixos').select('*').eq('mes_referencia', referencia),
       supabase.from('custos_variaveis').select('*').gte('data', inicio).lte('data', fim),
       supabase.from('gastos_pessoais').select('*').gte('data', inicio).lte('data', fim),
-      supabase.from('vendas').select('total').gte('data', inicio).lte('data', fim),
-      supabase.rpc('total_compras_periodo', { p_inicio: inicio, p_fim: fim }),
+      supabase.from('vendas').select('total,dinheiro,pix,debito,credito,saidas').gte('data', inicio).lte('data', fim),
+      supabase.from('compras').select('pago,forma_pagamento,pagamentos,data_vencimento,itens_compra(total)').gte('data', inicio).lte('data', fim),
     ]).then(([fixos, variaveis, pessoais, vendas, compras]) => {
       if (cancelado) return
       if ([fixos, variaveis, pessoais, vendas, compras].some(r => r.error)) {
@@ -61,8 +63,9 @@ export default function BalancoPage() {
         return
       }
       const fixosDoMes: Lancamento[] = fixos.data || []
+      setErro('')
       setLancamentos({ gastos_fixos: fixosDoMes.filter(r => r.tipo === 'gasto_fixo'), custos_fixos: fixosDoMes.filter(r => r.tipo !== 'gasto_fixo'), custos_variaveis: variaveis.data || [], gastos_pessoais: pessoais.data || [] })
-      setMovimento({ vendas: (vendas.data || []).reduce((s, v) => s + Number(v.total), 0), compras: Number(compras.data) })
+      setMovimento(calcularBalancoMensal(vendas.data || [], compras.data || [], fixosDoMes, variaveis.data || [], pessoais.data || []))
       setCarregando(false)
     })
     return () => { cancelado = true }
@@ -106,7 +109,7 @@ export default function BalancoPage() {
   }
 
   const somar = (tipo: Grupo) => lancamentos[tipo].reduce((s, r) => s + Number(r.valor), 0)
-  const resultado = movimento.vendas - movimento.compras - somar('custos_fixos') - somar('custos_variaveis') - somar('gastos_fixos')
+
 
   return (
     <div className="mx-auto max-w-5xl space-y-6">
@@ -115,23 +118,37 @@ export default function BalancoPage() {
         <div className="flex items-center gap-3">
           <MonthNav mes={mes} onChange={setMes} />
           <button disabled={carregando} className="flex items-center gap-2 rounded-lg border px-3 py-2 text-sm disabled:opacity-50"
-            onClick={() => exportToCsv('balanco', chaves.flatMap(tipo => lancamentos[tipo].map(r => ({
+            onClick={() => exportToCsv('balanco', [
+              ...[
+                ['Vendas', movimento.totalVendas], ['Compras pagas do mês', movimento.comprasPagas],
+                ['Contas a pagar das compras do mês', movimento.contasAPagar], ['Gastos pessoais', movimento.gastosPessoais],
+                ['Saldo financeiro do mês', movimento.saldo], ['Saldo após contas a pagar', movimento.saldoAposContas],
+                ['Saídas avulsas (controle)', movimento.saidasControle],
+              ].map(([descricao, valor]) => ({ Tipo: 'Resumo', Data: '', Categoria: '', Descrição: String(descricao), Observações: '', Valor: Number(valor), Pagamentos: '' })),
+              ...chaves.flatMap(tipo => lancamentos[tipo].map(r => ({
               Tipo: grupos[tipo].nome, Data: r.data || '', Categoria: r.categoria || '', Descrição: r.descricao || '',
               Observações: r.observacoes || '', Valor: r.valor, Pagamentos: resumoPagamentos(r.pagamentos),
-            }))))}><Download className="h-4 w-4" /> CSV</button>
+            }))),
+            ])}><Download className="h-4 w-4" /> CSV</button>
         </div>
       </header>
 
       {erro && <p role="alert" className="rounded-lg bg-red-50 p-3 text-sm text-red-800">{erro}</p>}
+      <section className="rounded-xl border border-amber-200 bg-amber-50 p-5">
+        <p className="text-sm text-amber-900">Saldo financeiro do mês</p>
+        <p className="text-3xl font-bold">{carregando ? '—' : moeda(movimento.saldo)}</p>
+        <p className="mt-2 text-sm text-gray-600">Vendas menos compras pagas, custos e gastos pessoais do mês. As saídas avulsas já estão refletidas no dinheiro informado; as compras pendentes aparecem separadamente.</p>
+      </section>
       <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
         {[
-          ['Vendas', movimento.vendas], ['Compras registradas', movimento.compras], ['Custos fixos', somar('custos_fixos')], ['Gastos fixos', somar('gastos_fixos')],
-          ['Custos variáveis', somar('custos_variaveis')], ['Gastos pessoais', somar('gastos_pessoais')], ['Resultado operacional estimado', resultado],
+          ['Vendas', movimento.totalVendas], ['Compras registradas', movimento.totalCompras], ['Compras pagas', movimento.comprasPagas], ['Contas a pagar das compras do mês', movimento.contasAPagar], ['Custos fixos', somar('custos_fixos')], ['Gastos fixos', somar('gastos_fixos')],
+          ['Custos variáveis', somar('custos_variaveis')], ['Gastos pessoais', somar('gastos_pessoais')], ['Resultado operacional estimado', movimento.operacional], ['Saldo após todas as contas do mês', movimento.saldoAposContas], ['Saídas avulsas (controle)', movimento.saidasControle],
         ].map(([label, valor]) => <div key={label} className="rounded-xl border bg-white p-4">
           <p className="text-sm text-gray-600">{label}</p><p className="text-xl font-bold">{carregando ? '—' : moeda(Number(valor))}</p>
         </div>)}
       </div>
 
+      {!carregando && <ConciliacaoMensal key={periodoMensal(mes).referencia} balanco={movimento} />}
       <section className="rounded-xl border bg-white p-5">
         <h2 className="mb-4 font-semibold">{editando ? 'Editar lançamento' : 'Novo gasto ou custo'}</h2>
         <form id="form-lancamento" onSubmit={salvar} className="space-y-4">
