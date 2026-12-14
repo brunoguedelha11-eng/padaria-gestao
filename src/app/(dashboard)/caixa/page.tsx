@@ -56,7 +56,7 @@ export default function CaixaPage() {
     return () => { ativo = false }
   }, [hoje, supabase])
 
-  const esperado = (centavos(troco) + centavos(vendas.dinheiro) - centavos(vendas.saidas) - centavos(pagos.especie)) / 100
+  const esperado = (centavos(troco) + centavos(vendas.dinheiro) - centavos(pagos.especie)) / 100
   const diferenca = (centavos(fisico) - centavos(esperado)) / 100
   const atual = historico.find(f => f.data === hoje)
 
@@ -106,10 +106,10 @@ export default function CaixaPage() {
             <h2 className="font-semibold">Dinheiro na gaveta</h2>
             <dl className="grid grid-cols-2 gap-2 text-sm">
               <dt>Vendas em espécie</dt><dd className="text-right">{moeda(vendas.dinheiro)}</dd>
-              <dt>Saídas avulsas informadas em Vendas</dt><dd className="text-right">{moeda(vendas.saidas)}</dd>
+              <dt>Saídas avulsas (somente controle)</dt><dd className="text-right">{moeda(vendas.saidas)}</dd>
               <dt>Compras e gastos pagos em espécie</dt><dd className="text-right">{moeda(pagos.especie)}</dd>
             </dl>
-            <p className="text-xs text-gray-600">Use a saída avulsa para movimentos que ainda não foram lançados em Compras ou Balanço.</p>
+            <p className="text-xs text-gray-600">O dinheiro lançado em Vendas já é líquido das saídas avulsas, exibidas aqui apenas para controle.</p>
             <div className="grid gap-3 sm:grid-cols-2">
               <label className="text-sm">Troco inicial (R$)<input type="number" className={campo} required min="0" step="0.01" value={troco} onChange={e => setTroco(e.target.value)} /></label>
               <label className="text-sm">Dinheiro contado (R$)<input type="number" className={campo} required min="0" step="0.01" value={fisico} onChange={e => setFisico(e.target.value)} /></label>

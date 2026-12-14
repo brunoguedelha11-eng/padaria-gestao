@@ -5,12 +5,14 @@ import { createClient } from '@/lib/supabase/client'
 import { EstoqueMinimo, Meta } from '@/types'
 import { Bell, AlertTriangle, CheckCircle, Plus, Trash2, CreditCard, CheckCircle2 } from 'lucide-react'
 import { format, startOfMonth, endOfMonth } from 'date-fns'
+import { parcelasEmAberto, CompraFinanceira } from '@/lib/balancoMensal'
+import { hojeISO, periodoMensal } from '@/lib/financeiro'
 import { ptBR } from 'date-fns/locale'
 
-const mesAtual = format(new Date(), 'yyyy-MM')
-const hoje = format(new Date(), 'yyyy-MM-dd')
+const hoje = hojeISO()
+const { inicio, fim, referencia: mesAtual } = periodoMensal(new Date(hoje + 'T12:00:00'))
 
-interface ComprasPendente {
+interface ComprasPendente extends CompraFinanceira {
   id: string; data: string; fornecedor: string; forma_pagamento: string
   data_vencimento: string; pago: boolean
   itens_compra: { total: number }[]
@@ -28,15 +30,14 @@ export default function AlertasPage() {
   useEffect(() => { fetchData() }, [])
 
   async function fetchData() {
-    const inicio = startOfMonth(new Date()).toISOString().split('T')[0]
-    const fim = endOfMonth(new Date()).toISOString().split('T')[0]
+
 
     const [{ data: e }, { data: m }, { data: v }, { data: p }, { data: cp }] = await Promise.all([
       supabase.from('estoque_minimo').select('*'),
       supabase.from('metas').select('*').eq('mes_referencia', mesAtual).single(),
       supabase.from('vendas').select('total').gte('data', inicio).lte('data', fim),
       supabase.from('producao').select('produzido, descartado').gte('data', inicio).lte('data', fim),
-      supabase.from('compras').select('*, itens_compra(total)').eq('pago', false).order('data_vencimento'),
+      supabase.from('compras').select('*, itens_compra(total)').gte('data', inicio).lte('data', fim).eq('pago', false).order('data_vencimento'),
     ])
     if (e) setEstoques(e)
     if (m) setMeta(m)
@@ -49,8 +50,9 @@ export default function AlertasPage() {
     if (cp) setComprasPendentes(cp as ComprasPendente[])
   }
 
-  async function marcarPago(id: string) {
-    await supabase.from('compras').update({ pago: true }).eq('id', id)
+  async function marcarPago(id: string, indice: number | null) {
+    const { error } = await supabase.rpc('baixar_pagamento_compra', { p_id: id, p_indice: indice, p_data: hoje })
+    if (error) { alert(error.message); return }
     fetchData()
   }
 
@@ -73,12 +75,15 @@ export default function AlertasPage() {
   const alertasEstoque = estoques.filter(e => e.quantidade_atual <= e.quantidade_minima)
   const alertaVendas = meta && totalVendas < meta.meta_vendas * 0.7
   const alertaDesperdicio = meta && taxaDesperdicio > meta.meta_desperdicio_pct
-  const comprasVencidas = comprasPendentes.filter(c => c.data_vencimento && c.data_vencimento < hoje)
-  const comprasAVencer = comprasPendentes.filter(c => c.data_vencimento && c.data_vencimento >= hoje)
+  const parcelas = comprasPendentes.flatMap(c => parcelasEmAberto(c).map(p => ({
+    ...p, id: c.id, fornecedor: c.fornecedor, chave: c.id + '-' + p.indice,
+  })))
+  const comprasVencidas = parcelas.filter(c => c.vencimento && c.vencimento < hoje)
+  const comprasAVencer = parcelas.filter(c => !c.vencimento || c.vencimento >= hoje)
   const totalAlertas = alertasEstoque.length + (alertaVendas ? 1 : 0) + (alertaDesperdicio ? 1 : 0) + comprasVencidas.length
 
   const fmtData = (d: string) => format(new Date(d + 'T12:00:00'), "dd 'de' MMMM", { locale: ptBR })
-  const fmtVal = (c: ComprasPendente) => `R$ ${(c.itens_compra?.reduce((s, i) => s + Number(i.total), 0) || 0).toLocaleString('pt-BR', { minimumFractionDigits: 2 })}`
+
 
   return (
     <div className="max-w-3xl mx-auto space-y-6">
@@ -91,17 +96,17 @@ export default function AlertasPage() {
       {/* Pagamentos pendentes vencidos */}
       {comprasVencidas.length > 0 && (
         <div className="space-y-2">
-          <h2 className="text-sm font-semibold text-red-700 flex items-center gap-2"><CreditCard className="w-4 h-4" /> Pagamentos vencidos</h2>
+          <h2 className="text-sm font-semibold text-red-700 flex items-center gap-2"><CreditCard className="w-4 h-4" /> Pagamentos vencidos das compras do mês</h2>
           {comprasVencidas.map(c => (
-            <div key={c.id} className="bg-red-50 border border-red-200 rounded-xl p-4 flex items-center justify-between">
+            <div key={c.chave} className="bg-red-50 border border-red-200 rounded-xl p-4 flex items-center justify-between">
               <div className="flex items-center gap-3">
                 <AlertTriangle className="w-5 h-5 text-red-500 flex-shrink-0" />
                 <div>
-                  <p className="font-medium text-red-800">{c.fornecedor} — {c.forma_pagamento}</p>
-                  <p className="text-red-600 text-sm">Venceu em {fmtData(c.data_vencimento)} · {fmtVal(c)}</p>
+                  <p className="font-medium text-red-800">{c.fornecedor} — {c.forma}</p>
+                  <p className="text-red-600 text-sm">Venceu em {c.vencimento ? fmtData(c.vencimento) : 'Data não informada'} · {c.valor.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' })}</p>
                 </div>
               </div>
-              <button onClick={() => marcarPago(c.id)} className="flex items-center gap-1.5 bg-green-600 text-white px-3 py-1.5 rounded-lg text-xs font-medium hover:bg-green-700 transition-colors">
+              <button onClick={() => marcarPago(c.id, c.indice)} className="flex items-center gap-1.5 bg-green-600 text-white px-3 py-1.5 rounded-lg text-xs font-medium hover:bg-green-700 transition-colors">
                 <CheckCircle2 className="w-3.5 h-3.5" /> Marcar pago
               </button>
             </div>
@@ -112,17 +117,17 @@ export default function AlertasPage() {
       {/* Pagamentos a vencer */}
       {comprasAVencer.length > 0 && (
         <div className="space-y-2">
-          <h2 className="text-sm font-semibold text-orange-700 flex items-center gap-2"><CreditCard className="w-4 h-4" /> Pagamentos pendentes</h2>
+          <h2 className="text-sm font-semibold text-orange-700 flex items-center gap-2"><CreditCard className="w-4 h-4" /> Pagamentos pendentes das compras do mês</h2>
           {comprasAVencer.map(c => (
-            <div key={c.id} className="bg-orange-50 border border-orange-200 rounded-xl p-4 flex items-center justify-between">
+            <div key={c.chave} className="bg-orange-50 border border-orange-200 rounded-xl p-4 flex items-center justify-between">
               <div className="flex items-center gap-3">
                 <CreditCard className="w-5 h-5 text-orange-500 flex-shrink-0" />
                 <div>
-                  <p className="font-medium text-orange-800">{c.fornecedor} — {c.forma_pagamento}</p>
-                  <p className="text-orange-600 text-sm">Vence em {fmtData(c.data_vencimento)} · {fmtVal(c)}</p>
+                  <p className="font-medium text-orange-800">{c.fornecedor} — {c.forma}</p>
+                  <p className="text-orange-600 text-sm">Vence em {c.vencimento ? fmtData(c.vencimento) : 'Data não informada'} · {c.valor.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' })}</p>
                 </div>
               </div>
-              <button onClick={() => marcarPago(c.id)} className="flex items-center gap-1.5 bg-green-600 text-white px-3 py-1.5 rounded-lg text-xs font-medium hover:bg-green-700 transition-colors">
+              <button onClick={() => marcarPago(c.id, c.indice)} className="flex items-center gap-1.5 bg-green-600 text-white px-3 py-1.5 rounded-lg text-xs font-medium hover:bg-green-700 transition-colors">
                 <CheckCircle2 className="w-3.5 h-3.5" /> Marcar pago
               </button>
             </div>

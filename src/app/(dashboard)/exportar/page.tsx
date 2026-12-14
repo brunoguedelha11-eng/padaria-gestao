@@ -3,6 +3,7 @@
 import { useState } from 'react'
 import { createClient } from '@/lib/supabase/client'
 import { format } from 'date-fns'
+import { calcularBalancoMensal } from '@/lib/balancoMensal'
 import { periodoMensal, resumoPagamentos } from '@/lib/financeiro'
 import { ptBR } from 'date-fns/locale'
 import { Download, FileSpreadsheet, FileText, Loader2 } from 'lucide-react'
@@ -45,97 +46,24 @@ export default function ExportarPage() {
     const { vendas, compras, custosFixos, custosVar, gastosPessoais, producao } = await fetchTudo()
     const periodo = format(mes, 'MMMM-yyyy')
 
+    const resumo = calcularBalancoMensal(vendas || [], compras || [], custosFixos || [], custosVar || [], gastosPessoais || [])
     exportToExcel([
+      { nome: 'Resumo financeiro', dados: [
+        { Indicador: 'Vendas', Valor: resumo.totalVendas },
+        { Indicador: 'Compras pagas do mês', Valor: resumo.comprasPagas },
+        { Indicador: 'Contas a pagar das compras do mês', Valor: resumo.contasAPagar },
+        { Indicador: 'Custos fixos', Valor: resumo.custosFixos },
+        { Indicador: 'Custos variáveis', Valor: resumo.custosVariaveis },
+        { Indicador: 'Gastos pessoais', Valor: resumo.gastosPessoais },
+        { Indicador: 'Saldo financeiro do mês', Valor: resumo.saldo },
+        { Indicador: 'Saldo após contas a pagar', Valor: resumo.saldoAposContas },
+        { Indicador: 'Saídas avulsas (controle)', Valor: resumo.saidasControle },
+      ] },
       {
         nome: 'Vendas',
         dados: (vendas || []).map(v => ({
           Data: fmtData(v.data), Dinheiro: v.dinheiro, Débito: v.debito, Crédito: v.credito,
-          Pix: v.pix, Saídas: v.saidas, Total: v.total, Observações: v.obs || ''
-        }))
-      },
-      {
-        nome: 'Compras',
-        dados: (compras || []).flatMap((c: any) => (c.itens_compra || []).map((i: any) => ({
-          Data: fmtData(c.data), Fornecedor: c.fornecedor, Produto: i.produto,
-          Quantidade: i.quantidade, Unidade: i.apresentacao,
-          'Valor Unit.': i.valor_unitario, Total: i.total,
-          Pagamento: c.pagamentos ? resumoPagamentos(c.pagamentos) : c.forma_pagamento, Vencimento: c.data_vencimento ? fmtData(c.data_vencimento) : '-',
-          Pago: c.pago ? 'Sim' : 'Não'
-        })))
-      },
-      {
-        nome: 'Custos Fixos',
-        dados: (custosFixos || []).map(c => ({ Tipo: c.tipo === 'gasto_fixo' ? 'Gasto fixo' : 'Custo fixo', Data: fmtData(c.data), Categoria: c.categoria, Descrição: c.descricao || '', Observações: c.observacoes || '', Valor: c.valor, Pagamento: resumoPagamentos(c.pagamentos) }))
-      },
-      {
-        nome: 'Custos Variáveis',
-        dados: (custosVar || []).map(c => ({ Data: fmtData(c.data), Categoria: c.categoria, Descrição: c.descricao || '', Observações: c.observacoes || '', Valor: c.valor, Pagamento: resumoPagamentos(c.pagamentos) }))
-      },
-      {
-        nome: 'Gastos Pessoais',
-        dados: (gastosPessoais || []).map(g => ({ Data: fmtData(g.data), Descrição: g.descricao, Observações: g.observacoes || '', Valor: g.valor, Pagamento: resumoPagamentos(g.pagamentos) }))
-      },
-      {
-        nome: 'Produção',
-        dados: (producao || []).map(p => ({
-          Data: fmtData(p.data), Produto: p.produto, Produzido: p.produzido,
-          Descartado: p.descartado, 'Taxa (%)': p.produzido > 0 ? ((p.descartado / p.produzido) * 100).toFixed(1) : '0',
-          'Custo Desperdício': p.custo_estimado
-        }))
-      },
-    ], `padaria-gestao-${periodo}`)
-
-    setLoading(null)
-  }
-
-  async function handlePdf() {
-    setLoading('pdf')
-    const { vendas, compras, custosFixos, custosVar, gastosPessoais, producao } = await fetchTudo()
-    const periodo = format(mes, "MMMM 'de' yyyy", { locale: ptBR })
-
-    const totalVendas = (vendas || []).reduce((s: number, v: any) => s + v.total, 0)
-    const totalCompras = (compras || []).reduce((s: number, c: any) => s + (c.itens_compra || []).reduce((si: number, i: any) => si + Number(i.total), 0), 0)
-    const totalCF = (custosFixos || []).reduce((s: number, c: any) => s + c.valor, 0)
-    const totalCV = (custosVar || []).reduce((s: number, c: any) => s + c.valor, 0)
-    const totalGP = (gastosPessoais || []).reduce((s: number, g: any) => s + g.valor, 0)
-    const resultado = totalVendas - totalCompras - totalCF - totalCV
-
-    // Dados para os gráficos
-    const porData: Record<string, number> = {}
-    ;(vendas || []).forEach((v: any) => { porData[v.data] = (porData[v.data] || 0) + v.total })
-    const pgto = { dinheiro: 0, debito: 0, credito: 0, pix: 0 }
-    ;(vendas || []).forEach((v: any) => { pgto.dinheiro += v.dinheiro; pgto.debito += v.debito; pgto.credito += v.credito; pgto.pix += v.pix })
-
-    const chartData: ChartData = {
-      vendasPorDia: Object.entries(porData).sort(([a], [b]) => a.localeCompare(b)).map(([data, valor]) => ({
-        label: fmtData(data).slice(0, 5),
-        valor
-      })),
-      formasPagamento: [
-        { label: 'Dinheiro', valor: pgto.dinheiro, cor: '#f59e0b' },
-        { label: 'Débito', valor: pgto.debito, cor: '#3b82f6' },
-        { label: 'Crédito', valor: pgto.credito, cor: '#8b5cf6' },
-        { label: 'Pix', valor: pgto.pix, cor: '#10b981' },
-      ].filter(d => d.valor > 0),
-      resumo: { totalVendas, totalCompras, totalCustos: totalCF + totalCV, resultado }
-    }
-
-    exportToPdf('Relatório Completo da Padaria', [
-      {
-        titulo: `Vendas — Total: ${fmtMoeda(totalVendas)}`,
-        colunas: ['Data', 'Dinheiro', 'Débito', 'Crédito', 'Pix', 'Saídas', 'Total'],
-        linhas: (vendas || []).map((v: any) => [fmtData(v.data), fmtMoeda(v.dinheiro), fmtMoeda(v.debito), fmtMoeda(v.credito), fmtMoeda(v.pix), fmtMoeda(v.saidas), fmtMoeda(v.total)]),
-        total: `Total do mês: ${fmtMoeda(totalVendas)}`
-      },
-      {
-        titulo: `Compras — Total: ${fmtMoeda(totalCompras)}`,
-        colunas: ['Data', 'Fornecedor', 'Produto', 'Qtd', 'Un', 'Valor', 'Total', 'Pagamento', 'Pago'],
-        linhas: (compras || []).flatMap((c: any) => (c.itens_compra || []).map((i: any) => [fmtData(c.data), c.fornecedor, i.produto, i.quantidade, i.apresentacao, fmtMoeda(i.valor_unitario), fmtMoeda(i.total), c.pagamentos ? resumoPagamentos(c.pagamentos) : c.forma_pagamento, c.pago ? 'Sim' : 'Não'])),
-        total: `Total do mês: ${fmtMoeda(totalCompras)}`
-      },
-      {
-        titulo: `Gastos e Custos Fixos — Total: ${fmtMoeda(totalCF)}`,
-        colunas: ['Data', 'Tipo', 'Categoria', 'Descrição', 'Valor', 'Pagamento', 'Observações'],
+          Pix: v.pix, Saídas: v.saidas, Total: v.total, Observações: v.ob…1185 tokens truncated…gamento', 'Observações'],
         linhas: (custosFixos || []).map((c: any) => [fmtData(c.data), c.tipo === 'gasto_fixo' ? 'Gasto fixo' : 'Custo fixo', c.categoria, c.descricao || '-', fmtMoeda(c.valor), resumoPagamentos(c.pagamentos), c.observacoes || '-']),
         total: `Total: ${fmtMoeda(totalCF)}`
       },
@@ -161,12 +89,15 @@ export default function ExportarPage() {
         colunas: ['Item', 'Valor'],
         linhas: [
           ['Receita (vendas)', fmtMoeda(totalVendas)],
-          ['Compras', `- ${fmtMoeda(totalCompras)}`],
+          ['Compras pagas do mês', `- ${fmtMoeda(resumo.comprasPagas)}`],
           ['Custos fixos', `- ${fmtMoeda(totalCF)}`],
           ['Custos variáveis', `- ${fmtMoeda(totalCV)}`],
           ['Gastos pessoais', `- ${fmtMoeda(totalGP)}`],
+          ['Contas a pagar das compras do mês (separadas)', fmtMoeda(resumo.contasAPagar)],
+          ['Saldo após contas a pagar', fmtMoeda(resumo.saldoAposContas)],
+          ['Saídas avulsas (controle)', fmtMoeda(resumo.saidasControle)],
         ],
-        total: `Resultado líquido: ${fmtMoeda(resultado)}`
+        total: `Saldo financeiro do mês: ${fmtMoeda(resultado)}`
       },
     ], periodo, chartData)
 
